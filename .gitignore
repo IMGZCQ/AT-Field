@@ -14,3 +14,7 @@ _scratch/
 .DS_Store
 Thumbs.db
 *.log
+
+# 运行期数据（本地生成）
+code/data/*.jsonl
+code/data/weblog/

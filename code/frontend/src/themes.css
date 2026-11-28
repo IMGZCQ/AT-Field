@@ -1,0 +1,586 @@
+/* ============================================================
+   主题配色（EVA 机体）
+   ------------------------------------------------------------
+   :root 即「初号机」默认配色（见 tokens.css），无需重复声明。
+   其余四台机体各占一个 [data-theme="xxx"] 块，只覆盖与配色
+   相关的令牌，组件样式完全不动。
+   配色思路：大面积机体本色铺在英雄区 / 统计卡上，用接近纯色
+   的高饱和色块体现机体本身；页面底与侧栏保持暗面，只做同色系
+   深色渐变，不再混入灰褐色。零号机机体以白 / 亮黄为主，整台
+   走浅色底 + 深色字，避免「又黄又暗」。
+   ============================================================ */
+
+/* ---------- EVA-02：红 #C41E1E / 黑 #111111 / 白 #E0E0E0 / 橙 #F5A623 / 绿 #1F7A2E ---------- */
+[data-theme="EVA-02"] {
+  --text: #f7f3f1;
+  --text-rgb: 247, 243, 241;
+  --text-dim: #d9cfcc;
+  --text-faint: #ab9c99;
+  --text-hero-sub: #f2e9e6;
+  --text-hero-desc: #f7f0ed;
+  --text-card-foot: #efe4e0;
+  --text-seg: #f2e8e4;
+  --text-accent: #ffe9e2;
+  --text-map: #efe6e3;
+  --text-log-time: #b8a5a1;
+  --text-hint: #e8d5cf;
+  --dot-idle: #94827f;
+
+  --brand: #c41e1e;
+  --brand-rgb: 196, 30, 30;
+  --brand-strong: #e23b2e;
+  --brand-strong-rgb: 226, 59, 46;
+  --brand-deep: #7a0f0f;
+  --brand-blue: #f5a623;
+  --brand-light: #e0e0e0;
+  --brand-link: #ffd2c9;
+  --brand-hint: #ffdcd4;
+  --brand-muted: #f0b3ab;
+  --brand-soft: #ffe8e2;
+  --brand-label: #ffcfc6;
+  --brand-vivid: #ff3324;
+  --brand-vivid-rgb: 255, 51, 36;
+  --brand-halo: #e23b2e;
+
+  --brand-line-rgb: 220, 120, 105;
+  --brand-line-strong-rgb: 230, 135, 120;
+  --brand-line-warm-rgb: 245, 166, 35;
+  --brand-line-bright-rgb: 224, 224, 224;
+  --brand-line-alt-rgb: 196, 30, 30;
+  --brand-soft-rgb: 120, 25, 22;
+  --brand-soft-2-rgb: 140, 35, 30;
+  --brand-track-rgb: 220, 170, 155;
+  --brand-chip-rgb: 230, 200, 190;
+  --brand-halo-rgb: 226, 59, 46;
+  --brand-logo-1-rgb: 196, 30, 30;
+  --brand-logo-2-rgb: 110, 12, 12;
+  --brand-halo-2-rgb: 226, 59, 46;
+  --brand-halo-3-rgb: 150, 20, 20;
+  --brand-logo-3-rgb: 65, 8, 8;
+  --brand-logo-4-rgb: 70, 10, 10;
+  --brand-logo-5-rgb: 68, 9, 9;
+  --brand-logo-6-rgb: 55, 7, 7;
+  --brand-logo-7-rgb: 196, 30, 30;
+  --brand-logo-8-rgb: 245, 166, 35;
+  --brand-logo-9-rgb: 150, 20, 20;
+  --brand-blue-rgb: 245, 166, 35;
+
+  --surface-page: #111111;
+  --surface-deep-rgb: 16, 16, 16;
+  --surface-void-rgb: 8, 8, 8;
+  --surface-sidebar-rgb: 22, 20, 20;
+  --surface-raised-rgb: 34, 30, 30;
+  --surface-sticky-rgb: 36, 31, 31;
+  --surface-sticky-2-rgb: 33, 29, 29;
+  --surface-menu-rgb: 18, 16, 16;
+  --surface-map-rgb: 38, 31, 31;
+  --surface-map-hover-rgb: 58, 46, 45;
+  --surface-track-shadow-rgb: 30, 24, 24;
+
+  --grad-page:
+    radial-gradient(1200px 600px at 85% -10%, rgba(196, 30, 30, 0.40), transparent 58%),
+    radial-gradient(900px 500px at -10% 110%, rgba(245, 166, 35, 0.16), transparent 60%),
+    var(--surface-page);
+  --grad-main:
+    radial-gradient(ellipse at 18% 0%, rgba(196, 30, 30, 0.36), transparent 55%),
+    radial-gradient(ellipse at 88% 30%, rgba(245, 166, 35, 0.22), transparent 52%),
+    linear-gradient(125deg, #2e1212 0%, #111111 52%, #261414 100%);
+  --grad-panel: linear-gradient(158deg, #3a1a1a 0%, #241111 100%);
+  --grad-hero: linear-gradient(112deg, #8e1414 0%, #c41e1e 48%, #e23b2e 100%);
+  --grad-stat: linear-gradient(152deg, #b31c1c 0%, #981616 58%, #a81a1a 100%);
+  --grad-brand: linear-gradient(135deg, #e23b2e, #9c1410);
+  --grad-feature-on: linear-gradient(160deg, rgba(196, 30, 30, 0.38), rgba(120, 20, 15, 0.32));
+  --grad-stat-text: linear-gradient(120deg, #fff4f0, #ffc9b8);
+  --grad-proc: linear-gradient(90deg, #e23b2e, #4fbf5a);
+  --grad-web: linear-gradient(90deg, #c41e1e, #1f7a2e);
+  --grad-chart-line: linear-gradient(180deg, #e08678, #4fbf5a);
+  --hero-halo: radial-gradient(50% 50% at 50% 56%, rgba(226, 59, 46, 0.46) 0%, rgba(196, 30, 30, 0.24) 46%, rgba(196, 30, 30, 0) 74%);
+  --sync-track: linear-gradient(90deg, rgba(224, 224, 224, 0.16) 0 76.9%, rgba(255, 120, 90, 0.26) 76.9% 100%);
+  --sync-fill: linear-gradient(90deg, #4fbf5a 0%, #f5a623 48%, #e23b2e 100%);
+
+  --success: #4fbf5a;
+  --success-rgb: 79, 191, 90;
+  --success-bright: #6fdc7a;
+  --success-light: #a3eea9;
+  --success-light-rgb: 163, 238, 169;
+  --success-mint: #5ccf68;
+  --success-deep: #1f7a2e;
+  --success-pale: #8fe098;
+  --success-glow-rgb: 90, 220, 110;
+  --on-success: #06220b;
+  --grad-success: linear-gradient(135deg, #4fbf5a, #1f7a2e);
+  --grad-bar-success: linear-gradient(90deg, #2f8f3e, #8fe098);
+
+  --warning: #f5a623;
+  --warning-rgb: 245, 166, 35;
+  --warning-strong: #ffbe4d;
+  --warning-deep: #c47c00;
+  --warning-light: #ffd27a;
+  --warning-pale: #ffd98a;
+  --warning-pale-2: #ffe0a0;
+  --warning-gold: #ffc24d;
+  --warning-amber: #ff9f1c;
+  --warning-mid: #f2b45a;
+  --warning-border: #ffcf7a;
+  --warning-soft-rgb: 245, 166, 35;
+  --warning-soft-2-rgb: 250, 180, 60;
+  --warning-border-rgb: 245, 166, 35;
+  --warning-pale-rgb: 255, 217, 138;
+  --warning-gold-rgb: 255, 196, 70;
+  --grad-bar-warning: linear-gradient(90deg, #c47c00, #ffd27a);
+
+  --danger: #ff6b5a;
+  --danger-rgb: 255, 107, 90;
+  --danger-soft: #ff9d8f;
+  --danger-deep: #e03a26;
+  --danger-light: #ffb3a6;
+  --danger-hot: #ff3d2e;
+  --danger-magenta: #ff6bd0;
+  --danger-text: #ffb8ad;
+  --danger-text-2: #ffb8ad;
+  --danger-hot-rgb: 255, 61, 46;
+  --danger-pink-rgb: 255, 130, 200;
+  --danger-mag-rgb: 255, 120, 180;
+  --chart-bad-start: #ff6b5a;
+  --chart-bad-end: #a02616;
+
+  --info: #e0e0e0;
+  --info-rgb: 224, 224, 224;
+  --info-deep: #9a9a9a;
+  --info-mid: #cfcfcf;
+  --info-light: #f0f0f0;
+  --info-glow-rgb: 224, 224, 224;
+  --info-light-rgb: 240, 240, 240;
+  --grad-bar-info: linear-gradient(90deg, #9a9a9a, #f0f0f0);
+  --grad-bar-info-mid: linear-gradient(90deg, #b8b8b8, #f0f0f0);
+
+  --map-base: #3d1214;
+  --map-rgb: 90, 190, 110;
+  --map-back-text: #dcf5d8;
+  --border-hint: #e09a8f;
+
+  --chart-1: #1f7a2e;
+  --chart-2: #f5a623;
+  --chart-3: #e0e0e0;
+  --chart-4: #e23b2e;
+  --chart-5: #ff7d63;
+  --chart-6: #d8c9c6;
+  --chart-point: #ffc9b8;
+  --chart-point-active: #ffe0d6;
+  --chart-point-border: #1a0b0b;
+
+  --panel-border: rgba(224, 224, 224, 0.22);
+  --accent-soft: rgba(196, 30, 30, 0.18);
+}
+
+/* ---------- EVA-00：白 / 亮琥珀 / 红眼（浅色机体） ---------- */
+[data-theme="EVA-00"] {
+  color-scheme: light;
+
+  --white: #2a1a05;
+  --text: #2a1a06;
+  --text-rgb: 42, 26, 6;
+  --text-dim: #5f400f;
+  --text-faint: #83602a;
+  --text-hero-sub: #4a2f05;
+  --text-hero-desc: #3d2703;
+  --text-card-foot: #4d3209;
+  --text-seg: #3a2504;
+  --text-accent: #6b3d00;
+  --text-map: #3d2604;
+  --text-log-time: #7d5c29;
+  --text-hint: #6b4300;
+  --dot-idle: #a3865a;
+  --dot-off: #8a7355;
+  --text-burst: #7a1a2e;
+
+  --brand: #b06f00;
+  --brand-rgb: 176, 111, 0;
+  --brand-strong: #9c6200;
+  --brand-strong-rgb: 156, 98, 0;
+  --brand-deep: #7a4a00;
+  --brand-blue: #a86200;
+  --brand-light: #d08a00;
+  --brand-link: #8a5500;
+  --brand-hint: #7a4a00;
+  --brand-muted: #8a5500;
+  --brand-soft: #ffe3a8;
+  --brand-label: #7a4c00;
+  --brand-vivid: #e89000;
+  --brand-vivid-rgb: 232, 144, 0;
+  --brand-halo: #ffb000;
+
+  --brand-line-rgb: 150, 95, 0;
+  --brand-line-strong-rgb: 160, 102, 0;
+  --brand-line-warm-rgb: 170, 110, 0;
+  --brand-line-bright-rgb: 140, 88, 0;
+  --brand-line-alt-rgb: 180, 120, 10;
+  --brand-soft-rgb: 255, 186, 40;
+  --brand-soft-2-rgb: 240, 180, 80;
+  --brand-track-rgb: 200, 150, 50;
+  --brand-chip-rgb: 210, 160, 60;
+  --brand-halo-rgb: 255, 180, 60;
+  --brand-logo-1-rgb: 255, 176, 0;
+  --brand-logo-2-rgb: 230, 150, 0;
+  --brand-halo-2-rgb: 255, 190, 60;
+  --brand-halo-3-rgb: 240, 160, 20;
+  --brand-logo-3-rgb: 200, 130, 10;
+  --brand-logo-4-rgb: 210, 140, 20;
+  --brand-logo-5-rgb: 205, 135, 15;
+  --brand-logo-6-rgb: 190, 125, 10;
+  --brand-logo-7-rgb: 235, 145, 0;
+  --brand-logo-8-rgb: 255, 200, 90;
+  --brand-logo-9-rgb: 220, 150, 20;
+  --brand-blue-rgb: 168, 98, 0;
+
+  --surface-page: #fbf3df;
+  --surface-deep-rgb: 255, 251, 242;
+  --surface-void-rgb: 255, 253, 248;
+  --surface-sidebar-rgb: 255, 248, 230;
+  --surface-raised-rgb: 255, 252, 243;
+  --surface-sticky-rgb: 255, 249, 232;
+  --surface-sticky-2-rgb: 255, 250, 236;
+  --surface-menu-rgb: 255, 252, 244;
+  --surface-map-rgb: 255, 248, 228;
+  --surface-map-hover-rgb: 255, 236, 190;
+  --surface-track-shadow-rgb: 200, 160, 90;
+  --overlay-rgb: 62, 40, 0;
+  --shadow-rgb: 110, 80, 20;
+
+  --grad-page:
+    radial-gradient(1200px 600px at 85% -10%, rgba(255, 176, 0, 0.4), transparent 58%),
+    radial-gradient(900px 500px at -10% 110%, rgba(255, 205, 90, 0.4), transparent 60%),
+    var(--surface-page);
+  --grad-main:
+    radial-gradient(ellipse at 82% 8%, rgba(255, 196, 40, 0.34), transparent 40%),
+    linear-gradient(125deg, #fffaf0 0%, #fff1d2 52%, #ffe4ae 100%);
+  --grad-panel: linear-gradient(158deg, #ffffff 0%, #fff8e8 100%);
+  --grad-hero: linear-gradient(112deg, #ffd24a 0%, #ffbb10 48%, #ff9f00 100%);
+  --grad-stat: linear-gradient(152deg, #ffd257 0%, #ffc11c 58%, #ffb000 100%);
+  --grad-brand: linear-gradient(135deg, #ffcf3d, #f0a000);
+  --grad-feature-on: linear-gradient(160deg, rgba(255, 196, 40, 0.42), rgba(255, 214, 120, 0.34));
+  --grad-stat-text: linear-gradient(120deg, #4a2c00, #8a5300);
+  --grad-proc: linear-gradient(90deg, #d98a00, #5aa800);
+  --grad-web: linear-gradient(90deg, #d98a00, #5aa800);
+  --grad-chart-line: linear-gradient(180deg, #c07a00, #5aa800);
+  --hero-halo: radial-gradient(50% 50% at 50% 56%, rgba(255, 190, 30, 0.55) 0%, rgba(255, 194, 51, 0.28) 46%, rgba(210, 130, 10, 0) 74%);
+  --sync-track: linear-gradient(90deg, rgba(120, 85, 20, 0.16) 0 76.9%, rgba(200, 30, 60, 0.2) 76.9% 100%);
+  --sync-fill: linear-gradient(90deg, #1fa97a 0%, #d99a00 48%, #e06a00 100%);
+
+  --grad-bar-success: linear-gradient(90deg, #1a8f5a, #3fbf82);
+  --grad-bar-info: linear-gradient(90deg, #1a6ea8, #4aa0d0);
+  --grad-bar-info-mid: linear-gradient(90deg, #2a7ab4, #4aa0d0);
+  --grad-bar-warning: linear-gradient(90deg, #b06f00, #e0a640);
+
+  --success: #1a7a4a;
+  --success-rgb: 20, 96, 58;
+  --success-glow-rgb: 40, 150, 90;
+  --green: #0e4a2a;
+  --warning: #a86a00;
+  --warning-rgb: 200, 140, 40;
+  --warning-strong: #8a5c00;
+  --warning-deep: #7a4a00;
+  --warning-light: #9c6500;
+  --warning-pale: #8a5c00;
+  --warning-pale-2: #8a5c00;
+  --warning-gold: #a86a00;
+  --warning-amber: #a86a00;
+  --warning-mid: #a86a00;
+  --warning-border: #a86a00;
+  --warning-soft-rgb: 230, 170, 60;
+  --danger: #b3243a;
+  --danger-rgb: 179, 36, 58;
+  --danger-soft: #b3243a;
+  --danger-deep: #9c1a30;
+  --danger-light: #c73a4e;
+  --danger-hot: #c81e3c;
+  --danger-magenta: #b3243a;
+  --danger-text: #a01f36;
+  --danger-text-2: #a01f36;
+  --danger-hot-rgb: 200, 30, 60;
+  --danger-pink-rgb: 200, 80, 130;
+  --danger-mag-rgb: 179, 36, 58;
+  --info: #1a6ea8;
+  --info-rgb: 26, 110, 168;
+  --info-deep: #14568a;
+  --info-mid: #2a7ab4;
+  --info-light: #3b8fc4;
+  --info-glow-rgb: 40, 130, 180;
+  --info-light-rgb: 59, 143, 196;
+  --chart-bad-start: #b3243a;
+  --chart-bad-end: #7a1628;
+
+  --map-base: #e8d9b4;
+  --map-rgb: 200, 120, 0;
+  --map-back-text: #3d2604;
+  --border-hint: #b07a20;
+
+  --chart-1: #c07a00;
+  --chart-2: #2a1a06;
+  --chart-3: #d13a22;
+  --chart-4: #5a9a1e;
+  --chart-5: #a06000;
+  --chart-6: #8a7355;
+  --chart-point: #b06f00;
+  --chart-point-active: #8a5500;
+  --chart-point-border: #ffffff;
+
+  --panel-border: rgba(176, 111, 0, 0.28);
+  --accent-soft: rgba(255, 176, 0, 0.26);
+}
+
+/* ---------- EVA-06：亮蓝 / 橙 / 银白 ---------- */
+[data-theme="EVA-06"] {
+  --text: #f0f5ff;
+  --text-rgb: 240, 245, 255;
+  --text-dim: #e2ecff;
+  --text-faint: #b6cbea;
+  --text-hero-sub: #e8f1ff;
+  --text-hero-desc: #f2f7ff;
+  --text-card-foot: #e6efff;
+  --text-seg: #eaf2ff;
+  --text-accent: #f2f7ff;
+  --text-map: #f0f6ff;
+  --text-log-time: #b9cfea;
+  --text-hint: #cfe0ff;
+  --dot-idle: #7d93b5;
+
+  --brand: #3a86ff;
+  --brand-rgb: 58, 134, 255;
+  --brand-strong: #6ba6ff;
+  --brand-strong-rgb: 107, 166, 255;
+  --brand-deep: #0d3f9e;
+  --brand-blue: #ff8a00;
+  --brand-light: #9dbdff;
+  --brand-link: #a9ceff;
+  --brand-hint: #c2dcff;
+  --brand-muted: #a3c8ff;
+  --brand-soft: #d8e8ff;
+  --brand-label: #c8e0ff;
+  --brand-vivid: #1f6fff;
+  --brand-vivid-rgb: 31, 111, 255;
+  --brand-halo: #6ba6ff;
+
+  --brand-line-rgb: 120, 172, 255;
+  --brand-line-strong-rgb: 130, 182, 255;
+  --brand-line-warm-rgb: 120, 160, 255;
+  --brand-line-bright-rgb: 145, 192, 255;
+  --brand-line-alt-rgb: 100, 150, 255;
+  --brand-soft-rgb: 40, 90, 190;
+  --brand-soft-2-rgb: 55, 100, 200;
+  --brand-track-rgb: 150, 195, 255;
+  --brand-chip-rgb: 170, 208, 255;
+  --brand-halo-rgb: 90, 150, 255;
+  --brand-logo-1-rgb: 47, 125, 255;
+  --brand-logo-2-rgb: 15, 45, 120;
+  --brand-halo-2-rgb: 70, 140, 255;
+  --brand-halo-3-rgb: 25, 80, 200;
+  --brand-logo-3-rgb: 15, 35, 90;
+  --brand-logo-4-rgb: 18, 40, 95;
+  --brand-logo-5-rgb: 17, 38, 92;
+  --brand-logo-6-rgb: 13, 30, 75;
+  --brand-logo-7-rgb: 50, 115, 235;
+  --brand-logo-8-rgb: 255, 150, 50;
+  --brand-logo-9-rgb: 25, 65, 165;
+  --brand-blue-rgb: 255, 138, 0;
+
+  --surface-page: #0a1024;
+  --surface-deep-rgb: 10, 14, 34;
+  --surface-void-rgb: 4, 6, 18;
+  --surface-sidebar-rgb: 14, 20, 46;
+  --surface-raised-rgb: 20, 28, 64;
+  --surface-sticky-rgb: 22, 30, 66;
+  --surface-sticky-2-rgb: 20, 28, 58;
+  --surface-menu-rgb: 12, 17, 40;
+  --surface-map-rgb: 24, 34, 70;
+  --surface-map-hover-rgb: 36, 50, 92;
+  --surface-track-shadow-rgb: 16, 26, 78;
+
+  --grad-page:
+    radial-gradient(1200px 600px at 85% -10%, rgba(70, 120, 255, 0.46), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgba(110, 70, 220, 0.36), transparent 60%),
+    var(--surface-page);
+  --grad-main:
+    radial-gradient(ellipse at 18% 0%, rgba(60, 120, 255, 0.4), transparent 55%),
+    radial-gradient(ellipse at 88% 30%, rgba(130, 80, 255, 0.3), transparent 52%),
+    linear-gradient(125deg, #16305e 0%, #0c1634 52%, #1b2358 100%);
+  --grad-panel: linear-gradient(158deg, #1a3a70 0%, #10224a 100%);
+  --grad-hero: linear-gradient(112deg, #0f3578 0%, #1549a8 48%, #2f6ed8 100%);
+  --grad-stat: linear-gradient(152deg, #1a4fa0 0%, #143c80 58%, #16478f 100%);
+  --grad-brand: linear-gradient(135deg, #2468e0, #123f96);
+  --grad-feature-on: linear-gradient(160deg, rgba(58, 134, 255, 0.4), rgba(18, 55, 140, 0.34));
+  --grad-stat-text: linear-gradient(120deg, #f4f9ff, #c2d9ff);
+  --grad-proc: linear-gradient(90deg, #6ba6ff, #3ee8b5);
+  --grad-web: linear-gradient(90deg, #3a86ff, #3ee8b5);
+  --grad-chart-line: linear-gradient(180deg, #8dbcff, #3ee8b5);
+  --hero-halo: radial-gradient(50% 50% at 50% 56%, rgba(90, 150, 255, 0.46) 0%, rgba(47, 125, 255, 0.24) 46%, rgba(25, 80, 200, 0) 74%);
+  --sync-fill: linear-gradient(90deg, #45e0c8 0%, #7db4ff 48%, #ff8a00 100%);
+
+  --success: #45e0c8;
+  --success-rgb: 69, 224, 200;
+  --success-bright: #6ff0da;
+  --success-light: #9bf5e4;
+  --success-light-rgb: 155, 245, 228;
+  --success-mint: #4fd8c0;
+  --success-deep: #1fa892;
+  --success-pale: #82ecd9;
+  --success-glow-rgb: 80, 235, 210;
+  --on-success: #062420;
+  --grad-success: linear-gradient(135deg, #45e0c8, #1fa892);
+  --grad-bar-success: linear-gradient(90deg, #45e0c8, #9bf5e4);
+
+  --warning: #ffc24d;
+  --warning-rgb: 255, 194, 77;
+  --warning-strong: #ffd06b;
+  --warning-deep: #d99a1f;
+  --warning-light: #ffdf9a;
+  --warning-pale: #ffe1a0;
+  --warning-pale-2: #ffe8b0;
+  --warning-gold: #ffc24d;
+  --warning-amber: #ffab2e;
+  --warning-mid: #f2bc66;
+  --warning-border: #ffd477;
+  --warning-soft-rgb: 255, 194, 77;
+  --warning-soft-2-rgb: 255, 205, 95;
+  --warning-border-rgb: 255, 194, 77;
+  --warning-pale-rgb: 255, 225, 160;
+  --warning-gold-rgb: 255, 200, 80;
+  --grad-bar-warning: linear-gradient(90deg, #d99a1f, #ffdf9a);
+
+  --map-base: #17305c;
+  --map-rgb: 255, 150, 50;
+  --map-back-text: #ffe0c0;
+  --border-hint: #6f95d0;
+
+  --chart-1: #ff8a00;
+  --chart-2: #6ba6ff;
+  --chart-3: #d7e2f2;
+  --chart-4: #3ee8b5;
+  --chart-5: #ff5a4a;
+  --chart-6: #92a9c9;
+  --chart-point: #a9c8ff;
+  --chart-point-active: #cfe2ff;
+  --chart-point-border: #0a1430;
+
+  --panel-border: rgba(120, 172, 255, 0.32);
+  --accent-soft: rgba(58, 134, 255, 0.18);
+}
+
+/* ---------- EVA-08：亮粉 / 紫 / 荧光绿 ---------- */
+[data-theme="EVA-08"] {
+  --text: #fff2f7;
+  --text-rgb: 255, 242, 247;
+  --text-dim: #ffe2ee;
+  --text-faint: #eab3c9;
+  --text-hero-sub: #ffecf3;
+  --text-hero-desc: #fff4f8;
+  --text-card-foot: #ffe8f1;
+  --text-seg: #ffedf4;
+  --text-accent: #fff0f6;
+  --text-map: #fff0f6;
+  --text-log-time: #d8a8bd;
+  --text-hint: #ffd0e2;
+  --dot-idle: #a07f90;
+
+  --brand: #ff5c9a;
+  --brand-rgb: 255, 92, 154;
+  --brand-strong: #ff86b7;
+  --brand-strong-rgb: 255, 134, 183;
+  --brand-deep: #a3145c;
+  --brand-blue: #9d5cff;
+  --brand-light: #ff7fb4;
+  --brand-link: #ffc0da;
+  --brand-hint: #ffd2e6;
+  --brand-muted: #ffb0d2;
+  --brand-soft: #ffe2ee;
+  --brand-label: #ffcfe2;
+  --brand-vivid: #ff2f80;
+  --brand-vivid-rgb: 255, 47, 128;
+  --brand-halo: #ff86b7;
+
+  --brand-line-rgb: 255, 155, 194;
+  --brand-line-strong-rgb: 255, 165, 201;
+  --brand-line-warm-rgb: 255, 145, 184;
+  --brand-line-bright-rgb: 255, 180, 212;
+  --brand-line-alt-rgb: 255, 130, 175;
+  --brand-soft-rgb: 185, 55, 115;
+  --brand-soft-2-rgb: 205, 70, 130;
+  --brand-track-rgb: 255, 185, 212;
+  --brand-chip-rgb: 255, 195, 220;
+  --brand-halo-rgb: 255, 120, 175;
+  --brand-logo-1-rgb: 255, 92, 154;
+  --brand-logo-2-rgb: 130, 30, 90;
+  --brand-halo-2-rgb: 255, 100, 165;
+  --brand-halo-3-rgb: 190, 50, 130;
+  --brand-logo-3-rgb: 105, 25, 75;
+  --brand-logo-4-rgb: 110, 28, 80;
+  --brand-logo-5-rgb: 108, 26, 78;
+  --brand-logo-6-rgb: 88, 20, 65;
+  --brand-logo-7-rgb: 240, 70, 140;
+  --brand-logo-8-rgb: 165, 105, 255;
+  --brand-logo-9-rgb: 200, 45, 120;
+  --brand-blue-rgb: 157, 92, 255;
+
+  --surface-page: #2c0a21;
+  --surface-deep-rgb: 34, 10, 25;
+  --surface-void-rgb: 16, 5, 13;
+  --surface-sidebar-rgb: 44, 13, 33;
+  --surface-raised-rgb: 62, 20, 46;
+  --surface-sticky-rgb: 64, 20, 48;
+  --surface-sticky-2-rgb: 58, 19, 44;
+  --surface-menu-rgb: 40, 12, 30;
+  --surface-map-rgb: 70, 24, 52;
+  --surface-map-hover-rgb: 92, 34, 68;
+  --surface-track-shadow-rgb: 80, 20, 55;
+
+  --grad-page:
+    radial-gradient(1200px 600px at 85% -10%, rgba(255, 92, 154, 0.46), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgba(150, 45, 135, 0.4), transparent 60%),
+    var(--surface-page);
+  --grad-main:
+    radial-gradient(ellipse at 18% 0%, rgba(255, 70, 160, 0.38), transparent 55%),
+    radial-gradient(ellipse at 88% 28%, rgba(175, 70, 255, 0.24), transparent 52%),
+    linear-gradient(125deg, #3f0f2b 0%, #280a1e 52%, #341139 100%);
+  --grad-panel: linear-gradient(158deg, #6d1c47 0%, #4a1033 100%);
+  --grad-hero: linear-gradient(112deg, #8c1150 0%, #ac155d 48%, #d72279 100%);
+  --grad-stat: linear-gradient(152deg, #a51452 0%, #8f1146 58%, #9c134d 100%);
+  --grad-brand: linear-gradient(135deg, #d42a72, #a3145c);
+  --grad-feature-on: linear-gradient(160deg, rgba(255, 92, 154, 0.4), rgba(130, 30, 90, 0.34));
+  --grad-stat-text: linear-gradient(120deg, #fff5f9, #ffd0e4);
+  --grad-proc: linear-gradient(90deg, #ff86b7, #3fcf8e);
+  --grad-web: linear-gradient(90deg, #ff5c9a, #3fcf8e);
+  --grad-chart-line: linear-gradient(180deg, #ff7fb4, #3fcf8e);
+  --hero-halo: radial-gradient(50% 50% at 50% 56%, rgba(255, 110, 170, 0.5) 0%, rgba(255, 80, 150, 0.26) 46%, rgba(190, 50, 130, 0) 74%);
+  --sync-fill: linear-gradient(90deg, #3fcf8e 0%, #ff7fb4 48%, #9d5cff 100%);
+
+  --success: #3fcf8e;
+  --success-rgb: 63, 207, 142;
+  --success-bright: #5fe8a8;
+  --success-light: #8ff0c4;
+  --success-light-rgb: 143, 240, 196;
+  --success-mint: #4fd8a0;
+  --success-deep: #22a06a;
+  --success-pale: #7fe8ba;
+  --success-glow-rgb: 70, 230, 170;
+  --on-success: #06251b;
+  --grad-success: linear-gradient(135deg, #3fcf8e, #22a06a);
+  --grad-bar-success: linear-gradient(90deg, #3fcf8e, #8ff0c4);
+
+  --map-base: #3d1c33;
+  --map-rgb: 63, 207, 142;
+  --map-back-text: #d8f7ea;
+  --border-hint: #e08cb0;
+
+  --chart-1: #3fcf8e;
+  --chart-2: #ff7fb4;
+  --chart-3: #6c9cff;
+  --chart-4: #f5c024;
+  --chart-5: #ff4f92;
+  --chart-6: #e6c4d6;
+  --chart-point: #ffc2d8;
+  --chart-point-active: #ffdcea;
+  --chart-point-border: #240a18;
+
+  --panel-border: rgba(255, 130, 180, 0.34);
+  --accent-soft: rgba(255, 92, 154, 0.18);
+}

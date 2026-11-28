@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>飞牛AT力场</title>
+    <script>
+      // 首屏前套用上次选择的主题，避免先闪一下默认紫色
+      try {
+        var t = localStorage.getItem('atff.theme.v1')
+        if (t) document.documentElement.dataset.theme = t
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

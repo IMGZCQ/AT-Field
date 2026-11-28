@@ -38,6 +38,15 @@ const Icon = ({ name, size = 20 }) => {
       </>
     ),
     check: <path d="M9 16.2l-3.5-3.5L4 14.2 9 19.2 20 8.2l-1.5-1.5z" />,
+    palette: (
+      <>
+        <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.83-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 011.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z" />
+        <circle cx="13.5" cy="6.5" r=".9" fill="currentColor" stroke="none" />
+        <circle cx="17.5" cy="10.5" r=".9" fill="currentColor" stroke="none" />
+        <circle cx="8.5" cy="7.5" r=".9" fill="currentColor" stroke="none" />
+        <circle cx="6.5" cy="12.5" r=".9" fill="currentColor" stroke="none" />
+      </>
+    ),
     expand: <path d="M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5" />,
   }
   return (
@@ -162,32 +171,32 @@ const LineChart = React.memo(function LineChart({ points, height = 220, yMax = 1
     <svg viewBox={`0 0 ${W} ${H}`} className="line-chart" preserveAspectRatio="xMidYMid meet">
       <defs>
         <linearGradient id="areaFill" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#7c5cff" stopOpacity="0.35" />
-          <stop offset="100%" stopColor="#7c5cff" stopOpacity="0" />
+          <stop offset="0%" style={{ stopColor: 'var(--brand)' }} stopOpacity="0.35" />
+          <stop offset="100%" style={{ stopColor: 'var(--brand)' }} stopOpacity="0" />
         </linearGradient>
       </defs>
       {gridVals.map((v) => (
         <g key={v}>
-          <line x1={padL} y1={ys(v)} x2={W - padR} y2={ys(v)} stroke="rgba(255,255,255,0.08)" strokeDasharray="3 4" />
+          <line x1={padL} y1={ys(v)} x2={W - padR} y2={ys(v)} style={{ stroke: 'rgba(var(--overlay-rgb), 0.08)' }} strokeDasharray="3 4" />
           <text x={padL - 8} y={ys(v) + 4} textAnchor="end" className="axis-label">{v}%</text>
         </g>
       ))}
       {target != null && (
-        <line x1={padL} y1={ys(target)} x2={W - padR} y2={ys(target)} stroke="#43e7ad" strokeDasharray="5 5" opacity="0.6" />
+        <line x1={padL} y1={ys(target)} x2={W - padR} y2={ys(target)} style={{ stroke: 'var(--success)' }} strokeDasharray="5 5" opacity="0.6" />
       )}
       <path d={area} fill="url(#areaFill)" />
       {refs && refs.filter((v) => v <= yMax).map((v) => (
         <g key={`ref-${v}`}>
-          <line x1={padL} y1={ys(v)} x2={W - padR} y2={ys(v)} stroke="rgba(255,255,255,0.22)" strokeDasharray="4 6" />
+          <line x1={padL} y1={ys(v)} x2={W - padR} y2={ys(v)} style={{ stroke: 'rgba(var(--overlay-rgb), 0.22)' }} strokeDasharray="4 6" />
           {/* 标签贴在绘图区左上，避开 Y 轴刻度与右下角末点数值胶囊；与网格刻度重合的值不再重复标注 */}
           {!gridVals.includes(v) && (
             <text x={padL + 4} y={ys(v) - 5} textAnchor="start" className="ref-label">{v}%</text>
           )}
         </g>
       ))}
-      <path d={line} fill="none" stroke="#9b79ff" strokeWidth="3.5" strokeLinejoin="round" />
+      <path d={line} fill="none" style={{ stroke: 'var(--brand-light)' }} strokeWidth="3.5" strokeLinejoin="round" />
       {points.map((p, i) => (
-        <circle key={i} cx={xs(i)} cy={ys(p.percent)} r={i === points.length - 1 ? 5 : 4} fill={i === points.length - 1 ? '#c3b6ff' : '#a9b5ff'} stroke="#1c1440" strokeWidth="2" />
+        <circle key={i} cx={xs(i)} cy={ys(p.percent)} r={i === points.length - 1 ? 5 : 4} style={{ fill: i === points.length - 1 ? 'var(--chart-point-active)' : 'var(--chart-point)', stroke: 'var(--chart-point-border)' }} strokeWidth="2" />
       ))}
       {points.map((p, i) =>
         i % Math.ceil(points.length / 7) === 0 || i === points.length - 1 ? (
@@ -206,7 +215,7 @@ const LineChart = React.memo(function LineChart({ points, height = 220, yMax = 1
 })
 
 /* ---------- 安全基线得分构成环形图 ---------- */
-const BASELINE_COLORS = ['#43e7ad', '#8b6bff', '#6c9cff', '#f0b45c', '#e0566f', '#b3aada']
+const BASELINE_COLORS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)']
 
 const BaselineDonut = React.memo(function BaselineDonut({ items = [] }) {
   const list = (items || []).filter((it) => Number(it.max) > 0)
@@ -220,7 +229,7 @@ const BaselineDonut = React.memo(function BaselineDonut({ items = [] }) {
       <div className="donut-chart">
         <div className="donut-figure">
           <svg viewBox="0 0 200 200" className="donut" role="img" aria-label="安全基线得分构成">
-            <circle cx="100" cy="100" r="70" fill="none" stroke="rgba(180,189,255,0.12)" strokeWidth="22" />
+            <circle cx="100" cy="100" r="70" fill="none" style={{ stroke: 'rgba(var(--brand-track-rgb), 0.12)' }} strokeWidth="22" />
             {list.map((it, i) => {
               const val = Math.min(Number(it.score), Number(it.max))
               const len = (val / total) * C
@@ -229,7 +238,7 @@ const BaselineDonut = React.memo(function BaselineDonut({ items = [] }) {
                 <circle
                   key={it.name}
                   cx="100" cy="100" r="70" fill="none"
-                  stroke={BASELINE_COLORS[i % BASELINE_COLORS.length]} strokeWidth="22"
+                  style={{ stroke: BASELINE_COLORS[i % BASELINE_COLORS.length] }} strokeWidth="22"
                   strokeDasharray={`${draw} ${C - draw}`}
                   strokeDashoffset={-acc}
                   transform="rotate(-90 100 100)"
@@ -255,7 +264,7 @@ const BaselineDonut = React.memo(function BaselineDonut({ items = [] }) {
         ))}
         {total > earned && (
           <span>
-            <i style={{ background: 'rgba(180,189,255,0.25)' }} />
+            <i style={{ background: 'rgba(var(--brand-track-rgb), 0.25)' }} />
             <em className="donut-name">失分</em>
             <b>{total - earned}</b>
           </span>
@@ -340,6 +349,34 @@ const SegTabs = ({ value, onChange, items }) => (
 const BAN_DURS = [['1h', '1小时'], ['24h', '24小时'], ['7d', '一周'], ['365d', '一年']]
 const banDurLabel = (v) => (BAN_DURS.find(([k]) => k === v) || BAN_DURS[0])[1]
 
+/* ---------- 外观主题（EVA 机体配色） ---------- */
+// 只切换颜色令牌，不改任何组件样式；初号机即 :root 默认配色
+const THEME_KEY = 'atff.theme.v1'
+const THEMES = [
+  { id: 'EVA-01', name: '初号机', en: 'EVA-01' },
+  { id: 'EVA-02', name: '二号机', en: 'EVA-02' },
+  { id: 'EVA-00', name: '零号机', en: 'EVA-00' },
+  { id: 'EVA-06', name: '六号机', en: 'EVA-06' },
+  { id: 'EVA-08', name: '八号机', en: 'EVA-08' },
+]
+// 旧版存的是 unit-xx，读出来时顺手迁移到新 id
+const LEGACY_THEME_IDS = {
+  'unit-01': 'EVA-01',
+  'unit-02': 'EVA-02',
+  'unit-00': 'EVA-00',
+  'unit-06': 'EVA-06',
+  'unit-08': 'EVA-08',
+}
+const readTheme = () => {
+  try {
+    const v = localStorage.getItem(THEME_KEY)
+    const id = LEGACY_THEME_IDS[v] || v
+    return THEMES.some((t) => t.id === id) ? id : 'EVA-01'
+  } catch {
+    return 'EVA-01'
+  }
+}
+
 /* ---------- IP 归属地展示 ---------- */
 // approx：第三方库只查到注册机构级数据（常见于中国 IPv6），省/市是机构地址，不代表实际位置
 // provinceHint：城市无法印证，但 zxinc 给出了国内 IPv6 的省级参考
@@ -384,12 +421,12 @@ const NetChart = React.memo(function NetChart({ points, range = '1d', height = 2
     <svg viewBox={`0 0 ${W} ${H}`} className="line-chart" preserveAspectRatio="xMidYMid meet">
       {ticks.map((r) => (
         <g key={r}>
-          <line x1={padL} y1={ys(max * r)} x2={W - padR} y2={ys(max * r)} stroke="rgba(255,255,255,0.08)" strokeDasharray="3 4" />
+          <line x1={padL} y1={ys(max * r)} x2={W - padR} y2={ys(max * r)} style={{ stroke: 'rgba(var(--overlay-rgb), 0.08)' }} strokeDasharray="3 4" />
           <text x={padL - 10} y={ys(max * r) + 4} textAnchor="end" className="axis-label">{fmtKB(max * r)}</text>
         </g>
       ))}
-      <path d={curve('rx')} fill="none" stroke="#43e7ad" strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
-      <path d={curve('tx')} fill="none" stroke="#8b6bff" strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
+      <path d={curve('rx')} fill="none" style={{ stroke: 'var(--chart-1)' }} strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
+      <path d={curve('tx')} fill="none" style={{ stroke: 'var(--chart-2)' }} strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
       {points.map((pt, i) =>
         i % Math.ceil(points.length / 7) === 0 || i === points.length - 1 ? (
           <text key={i} x={xs(i)} y={H - 8} textAnchor="middle" className="axis-label">{fmtT(pt.ts)}</text>
@@ -432,7 +469,7 @@ const TrafficChart = React.memo(function TrafficChart({ points, range = '1d', he
     <svg viewBox={`0 0 ${W} ${H}`} className="line-chart" preserveAspectRatio="xMidYMid meet">
       {ticks.map((r) => (
         <g key={r}>
-          <line x1={padL} y1={ys(max * r)} x2={W - padR} y2={ys(max * r)} stroke="rgba(255,255,255,0.08)" strokeDasharray="3 4" />
+          <line x1={padL} y1={ys(max * r)} x2={W - padR} y2={ys(max * r)} style={{ stroke: 'rgba(var(--overlay-rgb), 0.08)' }} strokeDasharray="3 4" />
           <text x={padL - 10} y={ys(max * r) + 4} textAnchor="end" className="axis-label">{fmtTraffic(Math.round(max * r))}</text>
         </g>
       ))}
@@ -443,8 +480,8 @@ const TrafficChart = React.memo(function TrafficChart({ points, range = '1d', he
         const hTx = barH(rx + tx) - hRx
         return (
           <g key={i}>
-            {hRx > 0 && <rect x={cx(i) - bw / 2} y={padT + ih - hRx} width={bw} height={hRx} rx="2" fill="#43e7ad" opacity="0.92" />}
-            {hTx > 0 && <rect x={cx(i) - bw / 2} y={padT + ih - hRx - hTx} width={bw} height={hTx} rx="2" fill="#8b6bff" opacity="0.92" />}
+            {hRx > 0 && <rect x={cx(i) - bw / 2} y={padT + ih - hRx} width={bw} height={hRx} rx="2" style={{ fill: 'var(--chart-1)' }} opacity="0.92" />}
+            {hTx > 0 && <rect x={cx(i) - bw / 2} y={padT + ih - hRx - hTx} width={bw} height={hTx} rx="2" style={{ fill: 'var(--chart-2)' }} opacity="0.92" />}
           </g>
         )
       })}
@@ -482,17 +519,17 @@ const WebChart = React.memo(function WebChart({ points, range = '1d', height = 2
     <svg viewBox={`0 0 ${W} ${H}`} className="line-chart" preserveAspectRatio="xMidYMid meet">
       <defs>
         <linearGradient id="webBar" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#9b79ff" />
-          <stop offset="100%" stopColor="#4a58d9" />
+          <stop offset="0%" style={{ stopColor: 'var(--brand-light)' }} />
+          <stop offset="100%" style={{ stopColor: 'var(--brand-blue)' }} />
         </linearGradient>
         <linearGradient id="webBarBad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#ff8a9a" />
-          <stop offset="100%" stopColor="#b93250" />
+          <stop offset="0%" style={{ stopColor: 'var(--chart-bad-start)' }} />
+          <stop offset="100%" style={{ stopColor: 'var(--chart-bad-end)' }} />
         </linearGradient>
       </defs>
       {ticks.map((r) => (
         <g key={r}>
-          <line x1={padL} y1={ys(max * r)} x2={W - padR} y2={ys(max * r)} stroke="rgba(255,255,255,0.08)" strokeDasharray="3 4" />
+          <line x1={padL} y1={ys(max * r)} x2={W - padR} y2={ys(max * r)} style={{ stroke: 'rgba(var(--overlay-rgb), 0.08)' }} strokeDasharray="3 4" />
           <text x={padL - 9} y={ys(max * r) + 4} textAnchor="end" className="axis-label">{Math.round(max * r)}</text>
         </g>
       ))}
@@ -527,8 +564,8 @@ const WebChart = React.memo(function WebChart({ points, range = '1d', height = 2
 
 /* ---------- 来源地区地图（世界按国家填色，可下钻中国省级） ---------- */
 // 主色 #88D450；无数据国家用深底，保证大陆轮廓仍可辨认
-const MAP_RGB = '136,212,80'
-const MAP_BASE = '#252b4d'
+const MAP_RGB = 'var(--map-rgb)'
+const MAP_BASE = 'var(--map-base)'
 
 // 34 个省级短名，与 chinaMap.js 的 name 保持一致
 const PROVINCES = ['北京', '天津', '河北', '山西', '内蒙古', '辽宁', '吉林', '黑龙江', '上海', '江苏', '浙江', '安徽', '福建', '江西', '山东', '河南', '湖北', '湖南', '广东', '广西', '海南', '重庆', '四川', '贵州', '云南', '西藏', '陕西', '甘肃', '青海', '宁夏', '新疆', '台湾', '香港', '澳门']
@@ -601,8 +638,7 @@ const WorldMap = React.memo(function WorldMap({ items = [], provinces = [], mode
               <path
                 key={loc.id}
                 d={loc.d}
-                fill={fill}
-                stroke={canDrill ? 'rgba(136,212,80,0.55)' : (picked === loc.id ? 'rgba(255,255,255,0.55)' : 'rgba(255,255,255,0.07)')}
+                style={{ fill, stroke: canDrill ? 'rgba(var(--map-rgb), 0.55)' : (picked === loc.id ? 'rgba(var(--overlay-rgb), 0.55)' : 'rgba(var(--overlay-rgb), 0.07)') }}
                 strokeWidth="1"
                 vectorEffect="non-scaling-stroke"
                 onClick={() => (canDrill ? onModeChange('cn') : setPicked(loc.id))}
@@ -615,8 +651,7 @@ const WorldMap = React.memo(function WorldMap({ items = [], provinces = [], mode
             <path
               key={loc.name}
               d={loc.d}
-              fill={fill}
-              stroke={picked === loc.name ? 'rgba(255,255,255,0.55)' : 'rgba(255,255,255,0.07)'}
+              style={{ fill, stroke: picked === loc.name ? 'rgba(var(--overlay-rgb), 0.55)' : 'rgba(var(--overlay-rgb), 0.07)' }}
               strokeWidth="1"
               vectorEffect="non-scaling-stroke"
               onClick={() => setPicked(loc.name)}
@@ -1142,8 +1177,8 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
                 <div className="panel-sub">{granularity} · {fmtWin(data.from)} – {fmtWin(data.to)}</div>
               </div>
               <div className="chart-legend">
-                <span><i style={{ background: '#8b6bff' }} />总请求</span>
-                <span><i style={{ background: '#e0566f' }} />异常 4xx / 5xx</span>
+                <span><i style={{ background: 'var(--chart-2)' }} />总请求</span>
+                <span><i style={{ background: 'var(--chart-5)' }} />异常 4xx / 5xx</span>
               </div>
               <WebChart points={data.points || []} range={range} />
             </div>
@@ -1254,6 +1289,8 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
                       ? '正在统计该状态码的路径…'
                       : statusPaths.err
                       ? `路径加载失败：${statusPaths.err}`
+                      : statusPaths.data && statusPaths.data.total > 0
+                      ? `该时段有 ${statusPaths.data.total} 次 ${pathFilter} 访问，但无路径明细`
                       : `该时段没有 ${pathFilter} 状态码的访问记录`}
                   </div>
                 ) : (
@@ -1309,6 +1346,9 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
                   {pathFilter && statusPaths.data ? (
                     <>
                       状态码 {pathFilter} 共 {statusPaths.data.total} 次
+                      {(statusPaths.data.total - (statusPaths.data.covered || 0)) > 0
+                        ? ` · 另有 ${statusPaths.data.total - (statusPaths.data.covered || 0)} 次无路径明细`
+                        : ''}
                       {statusPaths.data.paths && statusPaths.data.paths.length >= 10 ? ' · 仅列出 Top 10 路径' : ''}
                     </>
                   ) : '\u00A0'}
@@ -1395,8 +1435,8 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
           headRight={<span className="zoom-sub">{granularity} · {fmtWin(data.from)} – {fmtWin(data.to)}</span>}
         >
           <div className="chart-legend">
-            <span><i style={{ background: '#8b6bff' }} />总请求</span>
-            <span><i style={{ background: '#e0566f' }} />异常 4xx / 5xx</span>
+            <span><i style={{ background: 'var(--chart-2)' }} />总请求</span>
+            <span><i style={{ background: 'var(--chart-5)' }} />异常 4xx / 5xx</span>
           </div>
           <WebChart points={data.points || []} range={range} height={320} />
         </ZoomModal>
@@ -1762,8 +1802,8 @@ function Network({ data }) {
         <div className="panel">
           <PanelTitle icon="net" onZoom={() => setZoomChart('net')}>网络吞吐趋势</PanelTitle>
           <div className="legend">
-            <span className="legend-item"><i style={{ background: '#43e7ad' }} />下行</span>
-            <span className="legend-item"><i style={{ background: '#8b6bff' }} />上行</span>
+            <span className="legend-item"><i style={{ background: 'var(--chart-1)' }} />下行</span>
+            <span className="legend-item"><i style={{ background: 'var(--chart-2)' }} />上行</span>
           </div>
           <NetChart points={points} range={range} />
         </div>
@@ -1776,8 +1816,8 @@ function Network({ data }) {
             <div className="panel-sub">共 {fmtTraffic(trafficRx + trafficTx)}（↓ {fmtTraffic(trafficRx)} / ↑ {fmtTraffic(trafficTx)}）</div>
           </div>
           <div className="legend">
-            <span className="legend-item"><i style={{ background: '#43e7ad' }} />下行</span>
-            <span className="legend-item"><i style={{ background: '#8b6bff' }} />上行</span>
+            <span className="legend-item"><i style={{ background: 'var(--chart-1)' }} />下行</span>
+            <span className="legend-item"><i style={{ background: 'var(--chart-2)' }} />上行</span>
           </div>
           <TrafficChart points={traffic} range={range} />
         </div>
@@ -2116,8 +2156,8 @@ function Network({ data }) {
       {zoomChart === 'net' && (
         <ZoomModal title="网络吞吐趋势" icon="net" onClose={() => setZoomChart('')}>
           <div className="legend">
-            <span className="legend-item"><i style={{ background: '#43e7ad' }} />下行</span>
-            <span className="legend-item"><i style={{ background: '#8b6bff' }} />上行</span>
+            <span className="legend-item"><i style={{ background: 'var(--chart-1)' }} />下行</span>
+            <span className="legend-item"><i style={{ background: 'var(--chart-2)' }} />上行</span>
           </div>
           <NetChart points={points} range={range} height={320} />
         </ZoomModal>
@@ -2129,8 +2169,8 @@ function Network({ data }) {
           headRight={<span className="zoom-sub">共 {fmtTraffic(trafficRx + trafficTx)}（↓ {fmtTraffic(trafficRx)} / ↑ {fmtTraffic(trafficTx)}）</span>}
         >
           <div className="legend">
-            <span className="legend-item"><i style={{ background: '#43e7ad' }} />下行</span>
-            <span className="legend-item"><i style={{ background: '#8b6bff' }} />上行</span>
+            <span className="legend-item"><i style={{ background: 'var(--chart-1)' }} />下行</span>
+            <span className="legend-item"><i style={{ background: 'var(--chart-2)' }} />上行</span>
           </div>
           <TrafficChart points={traffic} range={range} height={320} />
         </ZoomModal>
@@ -2300,6 +2340,14 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
   // 「更多」菜单（导出诊断包 / 导出配置 / 导入配置 / 恢复默认）是否展开
   const [moreOpen, setMoreOpen] = useState(false)
   const [alerts, setAlerts] = useState([])
+  // 外观主题：只换颜色令牌，不影响任何防护配置
+  const [theme, setTheme] = useState(readTheme)
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try {
+      localStorage.setItem(THEME_KEY, theme)
+    } catch {}
+  }, [theme])
   // 推送渠道选项卡：飞书 / 企业微信 / 钉钉 / 邮件，一次只显示一个渠道的配置
   const [pushTab, setPushTab] = useState('')
   // 首次拿到配置时自动切到第一个已填写的渠道，省得每次都从空的飞书表单看起
@@ -2529,6 +2577,25 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
             </button>
           </div>
         ))}
+      </section>
+      <section className="panel">
+        <div className="panel-title"><Icon name="palette" size={16} /> 驾驶的机体</div>
+        <div className="theme-grid" role="radiogroup" aria-label="驾驶的机体">
+          {THEMES.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="radio"
+              aria-checked={theme === t.id}
+              className={`theme-card${theme === t.id ? ' on' : ''}`}
+              onClick={() => setTheme(t.id)}
+            >
+              <span className="theme-name">{t.name}</span>
+              <span className="theme-en">{t.en}</span>
+              {theme === t.id && <span className="theme-check" aria-hidden="true"><Icon name="check" size={12} /></span>}
+            </button>
+          ))}
+        </div>
       </section>
       <section className="panel">
         <div className="panel-head">

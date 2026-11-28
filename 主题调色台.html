@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>飞牛AT力场 · 主题调色台</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px 24px 56px;
+    background: #0f1116;
+    color: #e6e9f0;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+  }
+  h1 { font-size: 20px; margin: 0 0 6px; letter-spacing: .5px; }
+  .sub { color: #8b93a7; line-height: 1.75; margin: 0 0 18px; }
+  .sub code { color: #b9c6ff; background: #1a1e28; padding: 1px 5px; border-radius: 4px; }
+  .sub em { font-style: normal; color: #dfe4ef; }
+  .bar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+  .btn {
+    border: 1px solid #2a3040; background: #1a1f2b; color: #cfd6e6;
+    border-radius: 8px; padding: 7px 12px; font-size: 12.5px; cursor: pointer;
+  }
+  .btn:hover { background: #232a39; color: #fff; }
+  .btn:active { transform: translateY(1px); }
+  .wrap { overflow-x: auto; padding-bottom: 10px; }
+  table { border-collapse: separate; border-spacing: 8px; min-width: 1140px; }
+  th {
+    text-align: left; font-weight: 600; font-size: 13px; color: #cfd6e6;
+    padding: 0 4px 6px; white-space: nowrap; vertical-align: top;
+  }
+  th .theme-id { color: #7f89a1; font-weight: 500; font-size: 11.5px; margin-left: 6px; }
+  th .btn { margin-top: 6px; padding: 4px 8px; font-size: 11.5px; }
+  td { background: #161a23; border: 1px solid #202634; border-radius: 10px; padding: 8px 9px; vertical-align: top; }
+  td.rowhead { background: transparent; border: none; padding-left: 0; white-space: nowrap; }
+  .rowhead b { display: block; font-size: 13px; color: #dfe4ef; font-weight: 600; }
+  .rowhead span { display: block; font-size: 11px; color: #78829a; margin-top: 3px; font-family: Consolas, monospace; }
+  tr.group td {
+    background: transparent; border: none; padding: 18px 0 2px;
+    color: #8b93a7; font-size: 12px; letter-spacing: .4px;
+  }
+  tr.group td b { color: #cfd6e6; font-weight: 600; }
+  tr.group td i { font-style: normal; color: #6f7a91; margin-left: 8px; }
+  .cell { display: flex; flex-direction: column; gap: 6px; }
+  .stop { display: flex; align-items: center; gap: 6px; }
+  .tag { width: 16px; flex: none; font-size: 10.5px; color: #7f89a1; text-align: center; }
+  input[type="color"] {
+    -webkit-appearance: none; appearance: none;
+    width: 34px; height: 28px; flex: none; padding: 0;
+    border: 1px solid #313a4d; border-radius: 6px; background: none; cursor: pointer;
+  }
+  input[type="color"]::-webkit-color-swatch-wrapper { padding: 2px; }
+  input[type="color"]::-webkit-color-swatch { border: none; border-radius: 4px; }
+  input[type="color"]::-moz-color-swatch { border: none; border-radius: 4px; }
+  .hex {
+    width: 100%; min-width: 74px; height: 28px;
+    background: #0f131b; border: 1px solid #262e3d; border-radius: 6px;
+    color: #dbe2f0; font-family: Consolas, monospace; font-size: 12px;
+    padding: 0 7px; outline: none;
+  }
+  .hex:focus { border-color: #4a6cff; }
+  .alpha { display: flex; align-items: center; gap: 6px; }
+  .alpha input[type="range"] { flex: 1; min-width: 46px; accent-color: #6b7dff; }
+  .alpha .av { font-family: Consolas, monospace; font-size: 11.5px; color: #9aa4b8; width: 32px; text-align: right; }
+  .preview { margin-top: 26px; }
+  .preview h2 { font-size: 14px; margin: 0 0 10px; color: #cfd6e6; font-weight: 600; }
+  .pv-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .pv { width: 210px; border-radius: 12px; padding: 9px; display: flex; flex-direction: column; gap: 7px; }
+  .m-hero { height: 44px; border-radius: 7px; position: relative; overflow: hidden; }
+  .m-hero .chip { position: absolute; top: 7px; height: 7px; border-radius: 4px; }
+  .m-hero .chip.c1 { left: 8px; width: 34px; }
+  .m-hero .chip.c2 { left: 48px; width: 18px; }
+  .m-row { display: flex; gap: 7px; }
+  .m-stat { flex: 1; height: 34px; border-radius: 7px; position: relative; overflow: hidden; }
+  .m-stat i { position: absolute; left: 8px; right: 8px; bottom: 8px; height: 3px; border-radius: 2px; display: block; }
+  .m-panel { height: 36px; border-radius: 7px; display: flex; align-items: flex-end; gap: 6px; padding: 7px 9px; }
+  .m-panel span { flex: 1; border-radius: 2px 2px 0 0; opacity: .95; }
+  .pv-name {
+    align-self: flex-end; font-size: 11px; color: #fff; margin-top: 1px;
+    background: rgba(0, 0, 0, .38); padding: 2px 7px; border-radius: 5px;
+  }
+  .toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(12px);
+    background: #2b3550; color: #fff; padding: 9px 16px; border-radius: 8px;
+    font-size: 12.5px; opacity: 0; pointer-events: none; transition: .18s;
+  }
+  .toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+  <h1>飞牛AT力场 · 主题调色台</h1>
+  <p class="sub">
+    每台机体都係一组配色，唔係单色深浅：<em>主色</em>铺英雄区，<em>副色</em>用于「正常 / 健康」，
+    <em>强调</em>用于警告与高亮，<em>高光</em>用于按钮与图表，<em>底色</em>压页面与侧栏。
+    改色块或改十六进制都同步生效，刷新唔会丢（存本机浏览器）。
+    <br>初号机紫色沿用原界面嘅靛紫 #7C5CFF，绿 #88D450 同琥珀 #F5C024 照参考图取；二号机五个色直接取自参考图；其余三台按同一逻辑推嘅，可以自己微调。
+    改完按每台下面嘅「复制 CSS」，贴返 <code>themes.css</code>；初号机贴 <code>tokens.css</code> 嘅 <code>:root</code>。
+  </p>
+
+  <div class="bar">
+    <button class="btn" id="resetAll">还原全部默认色</button>
+    <span class="sub" style="margin:0">点色块开调色盘 · 十六进制可直接输入</span>
+  </div>
+
+  <div class="wrap">
+    <table id="grid"></table>
+  </div>
+
+  <section class="preview">
+    <h2>预览（页面底 / 英雄区 / 统计卡 / 面板 / 四条图表色）</h2>
+    <div class="pv-row" id="pvRow"></div>
+  </section>
+
+  <div class="toast" id="toast">已复制</div>
+
+<script>
+const THEMES = ["EVA-01", "EVA-02", "EVA-00", "EVA-06", "EVA-08"];
+const NAMES = { "EVA-01": "初号机", "EVA-02": "二号机", "EVA-00": "零号机", "EVA-06": "六号机", "EVA-08": "八号机" };
+
+const F = {
+  main: v => `linear-gradient(125deg, ${v[0]} 0%, ${v[1]} 52%, ${v[2]} 100%)`,
+  panel: v => `linear-gradient(158deg, ${v[0]} 0%, ${v[1]} 100%)`,
+  hero: v => `linear-gradient(112deg, ${v[0]} 0%, ${v[1]} 48%, ${v[2]} 100%)`,
+  stat: v => `linear-gradient(152deg, ${v[0]} 0%, ${v[1]} 58%, ${v[2]} 100%)`,
+  statText: v => `linear-gradient(120deg, ${v[0]}, ${v[1]})`
+};
+
+const GROUPS = [
+  {
+    title: "机体色卡", hint: "初号机紫色用原界面靛紫，绿 / 琥珀照图；二号机照图取色",
+    rows: [
+      { key: "brand",   label: "主色", css: "--brand",        stops: [""] },
+      { key: "success", label: "副色", css: "--success",      stops: [""] },
+      { key: "page",    label: "底色", css: "--surface-page", stops: [""] },
+      { key: "warning", label: "强调", css: "--warning",      stops: [""] },
+      { key: "light",   label: "高光", css: "--brand-light",  stops: [""] }
+    ]
+  },
+  {
+    title: "界面渐变", hint: "由上面几个机体色铺出嚟嘅大色块",
+    rows: [
+      { key: "main",     label: "背景",       css: "--grad-main",      stops: ["起", "中", "终"], fmt: F.main },
+      { key: "panel",    label: "面板",       css: "--grad-panel",     stops: ["起", "终"],       fmt: F.panel },
+      { key: "hero",     label: "英雄区",     css: "--grad-hero",      stops: ["起", "中", "终"], fmt: F.hero },
+      { key: "stat",     label: "统计卡",     css: "--grad-stat",      stops: ["起", "中", "终"], fmt: F.stat },
+      { key: "statText", label: "统计卡数字", css: "--grad-stat-text", stops: ["起", "终"],       fmt: F.statText }
+    ]
+  },
+  {
+    title: "文字与描边",
+    rows: [
+      { key: "text",   label: "正文",     css: "--text",       stops: [""] },
+      { key: "dim",    label: "次要文字", css: "--text-dim",   stops: [""] },
+      { key: "faint",  label: "弱化文字", css: "--text-faint", stops: [""] },
+      { key: "border", label: "面板描边", css: "--panel-border", stops: [""], alpha: true }
+    ]
+  },
+  {
+    title: "状态与图表", hint: "呢行就係「次要色」最常出现嘅位置",
+    rows: [
+      { key: "danger", label: "危险",   css: "--danger",  stops: [""] },
+      { key: "info",   label: "信息",   css: "--info",    stops: [""] },
+      { key: "chart1", label: "图表 1", css: "--chart-1", stops: [""] },
+      { key: "chart2", label: "图表 2", css: "--chart-2", stops: [""] },
+      { key: "chart3", label: "图表 3", css: "--chart-3", stops: [""] },
+      { key: "chart4", label: "图表 4", css: "--chart-4", stops: [""] }
+    ]
+  }
+];
+
+const ROWS = GROUPS.reduce((all, g) => all.concat(g.rows), []);
+const ROW_BY_KEY = {};
+ROWS.forEach(r => { ROW_BY_KEY[r.key] = r; });
+
+const DEFAULTS = {
+  "EVA-01": {
+    brand: ["#7c5cff"], success: ["#88d450"], page: ["#120c30"], warning: ["#f5c024"], light: ["#b9a6ff"],
+    main: ["#1e1a4a", "#120c30", "#1a1440"],
+    panel: ["#2f3372", "#23264f"],
+    hero: ["#2b2d64", "#322d7b", "#41329b"],
+    stat: ["#2e3276", "#232651", "#292d6c"],
+    statText: ["#cfc2ff", "#8b6bff"],
+    text: ["#ece9ff"], dim: ["#b3aada"], faint: ["#9389bd"],
+    border: ["#7c5cff"], borderA: 26,
+    danger: ["#e0566f"], info: ["#6c9cff"],
+    chart1: ["#88d450"], chart2: ["#7c5cff"], chart3: ["#6c9cff"], chart4: ["#f5c024"]
+  },
+  "EVA-02": {
+    brand: ["#c41e1e"], success: ["#1f7a2e"], page: ["#111111"], warning: ["#f5a623"], light: ["#e0e0e0"],
+    main: ["#2e1212", "#111111", "#261414"],
+    panel: ["#3a1a1a", "#241111"],
+    hero: ["#8e1414", "#c41e1e", "#e23b2e"],
+    stat: ["#b31c1c", "#981616", "#a81a1a"],
+    statText: ["#fff1ec", "#ffc9b8"],
+    text: ["#f5f2f0"], dim: ["#d8ccca"], faint: ["#a89997"],
+    border: ["#e0e0e0"], borderA: 26,
+    danger: ["#ff6b5a"], info: ["#6c9cff"],
+    chart1: ["#1f7a2e"], chart2: ["#f5a623"], chart3: ["#e0e0e0"], chart4: ["#6c9cff"]
+  },
+  "EVA-00": {
+    brand: ["#b06f00"], success: ["#2f6fb5"], page: ["#fbf3df"], warning: ["#ffb000"], light: ["#ffe4ae"],
+    main: ["#fffaf0", "#fff1d2", "#ffe4ae"],
+    panel: ["#ffffff", "#fff8e8"],
+    hero: ["#ffd24a", "#ffbb10", "#ff9f00"],
+    stat: ["#ffd257", "#ffc11c", "#ffb000"],
+    statText: ["#4a2c00", "#8a5300"],
+    text: ["#2a1a06"], dim: ["#5f400f"], faint: ["#83602a"],
+    border: ["#b06f00"], borderA: 28,
+    danger: ["#c0392b"], info: ["#2f6fb5"],
+    chart1: ["#2f6fb5"], chart2: ["#e8a22b"], chart3: ["#1f7a2e"], chart4: ["#c0392b"]
+  },
+  "EVA-06": {
+    brand: ["#3a86ff"], success: ["#45e0c8"], page: ["#0a1024"], warning: ["#ffc24d"], light: ["#9dbdff"],
+    main: ["#16305e", "#0c1634", "#1b2358"],
+    panel: ["#1a3a70", "#10224a"],
+    hero: ["#0f3578", "#1549a8", "#2f6ed8"],
+    stat: ["#1a4fa0", "#143c80", "#16478f"],
+    statText: ["#f4f9ff", "#c2d9ff"],
+    text: ["#f0f5ff"], dim: ["#e2ecff"], faint: ["#b6cbea"],
+    border: ["#78acff"], borderA: 32,
+    danger: ["#ff6b6b"], info: ["#7fd4ff"],
+    chart1: ["#45e0c8"], chart2: ["#ffc24d"], chart3: ["#9dbdff"], chart4: ["#ff6b6b"]
+  },
+  "EVA-08": {
+    brand: ["#ff5c9a"], success: ["#3fcf8e"], page: ["#2c0a21"], warning: ["#f5c024"], light: ["#ff7fb4"],
+    main: ["#3f0f2b", "#280a1e", "#341139"],
+    panel: ["#6d1c47", "#4a1033"],
+    hero: ["#8c1150", "#ac155d", "#d72279"],
+    stat: ["#a51452", "#8f1146", "#9c134d"],
+    statText: ["#fff5f9", "#ffd0e4"],
+    text: ["#fff2f7"], dim: ["#ffe2ee"], faint: ["#eab3c9"],
+    border: ["#ff82b4"], borderA: 34,
+    danger: ["#ff5a5a"], info: ["#6c9cff"],
+    chart1: ["#3fcf8e"], chart2: ["#ff7fb4"], chart3: ["#6c9cff"], chart4: ["#f5c024"]
+  }
+};
+
+const STORE_KEY = "atff.themeLab.v2";
+const clone = o => JSON.parse(JSON.stringify(o));
+
+let state = clone(DEFAULTS);
+try {
+  const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+  if (saved && typeof saved === "object") {
+    for (const t of THEMES) {
+      if (!saved[t]) continue;
+      for (const k of Object.keys(state[t])) {
+        if (saved[t][k] != null) state[t][k] = saved[t][k];
+      }
+    }
+  }
+} catch (e) {}
+
+const save = () => {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {}
+};
+
+function hexToRgb(hex) {
+  const h = hex.replace("#", "");
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)].join(", ");
+}
+
+const grid = document.getElementById("grid");
+const pvRow = document.getElementById("pvRow");
+
+function renderHead() {
+  const tr = document.createElement("tr");
+  tr.innerHTML = "<th></th>";
+  for (const t of THEMES) {
+    const th = document.createElement("th");
+    th.innerHTML = `${t}<span class="theme-id">${NAMES[t]}</span>`;
+    const btn = document.createElement("button");
+    btn.className = "btn";
+    btn.textContent = "复制 CSS";
+    btn.onclick = () => copyCss(t);
+    th.appendChild(document.createElement("br"));
+    th.appendChild(btn);
+    tr.appendChild(th);
+  }
+  grid.appendChild(tr);
+}
+
+function renderRows() {
+  for (const group of GROUPS) {
+    const gtr = document.createElement("tr");
+    gtr.className = "group";
+    gtr.innerHTML = `<td colspan="${THEMES.length + 1}"><b>${group.title}</b><i>${group.hint || ""}</i></td>`;
+    grid.appendChild(gtr);
+
+    for (const row of group.rows) {
+      const tr = document.createElement("tr");
+      const head = document.createElement("td");
+      head.className = "rowhead";
+      head.innerHTML = `<b>${row.label}</b><span>${row.css}</span>`;
+      tr.appendChild(head);
+
+      for (const t of THEMES) {
+        const td = document.createElement("td");
+        const cell = document.createElement("div");
+        cell.className = "cell";
+
+        row.stops.forEach((tag, i) => {
+          const line = document.createElement("div");
+          line.className = "stop";
+          const label = document.createElement("span");
+          label.className = "tag";
+          label.textContent = tag;
+          const sw = document.createElement("input");
+          sw.type = "color";
+          sw.value = state[t][row.key][i];
+          const hx = document.createElement("input");
+          hx.className = "hex";
+          hx.value = state[t][row.key][i];
+          hx.spellcheck = false;
+
+          sw.addEventListener("input", () => {
+            state[t][row.key][i] = sw.value;
+            hx.value = sw.value;
+            save(); updatePreview();
+          });
+          hx.addEventListener("input", () => {
+            const v = hx.value.trim();
+            if (/^#[0-9a-f]{6}$/i.test(v)) {
+              state[t][row.key][i] = v.toLowerCase();
+              sw.value = v.toLowerCase();
+              save(); updatePreview();
+            }
+          });
+          hx.addEventListener("blur", () => { hx.value = state[t][row.key][i]; });
+
+          line.appendChild(label);
+          line.appendChild(sw);
+          line.appendChild(hx);
+          cell.appendChild(line);
+        });
+
+        if (row.alpha) {
+          const alpha = document.createElement("div");
+          alpha.className = "alpha";
+          const range = document.createElement("input");
+          range.type = "range";
+          range.min = 0; range.max = 100; range.step = 1;
+          range.value = state[t].borderA;
+          range.title = "描边不透明度";
+          const av = document.createElement("span");
+          av.className = "av";
+          av.textContent = state[t].borderA + "%";
+          range.addEventListener("input", () => {
+            state[t].borderA = Number(range.value);
+            av.textContent = range.value + "%";
+            save(); updatePreview();
+          });
+          alpha.appendChild(range);
+          alpha.appendChild(av);
+          cell.appendChild(alpha);
+        }
+
+        td.appendChild(cell);
+        tr.appendChild(td);
+      }
+      grid.appendChild(tr);
+    }
+  }
+}
+
+function renderPreview() {
+  pvRow.innerHTML = "";
+  for (const t of THEMES) {
+    const card = document.createElement("div");
+    card.className = "pv";
+    card.dataset.theme = t;
+
+    const hero = document.createElement("div");
+    hero.className = "m-hero";
+    hero.innerHTML = '<span class="chip c1"></span><span class="chip c2"></span>';
+
+    const row = document.createElement("div");
+    row.className = "m-row";
+    row.innerHTML = '<div class="m-stat"><i></i></div><div class="m-stat"><i></i></div>';
+
+    const panel = document.createElement("div");
+    panel.className = "m-panel";
+    panel.innerHTML = "<span></span><span></span><span></span><span></span>";
+
+    const name = document.createElement("div");
+    name.className = "pv-name";
+    name.textContent = `${t} ${NAMES[t]}`;
+
+    card.appendChild(hero);
+    card.appendChild(row);
+    card.appendChild(panel);
+    card.appendChild(name);
+    pvRow.appendChild(card);
+  }
+  updatePreview();
+}
+
+function updatePreview() {
+  THEMES.forEach((t, i) => {
+    const card = pvRow.children[i];
+    if (!card) return;
+    const s = state[t];
+    const hero = card.children[0];
+    const row = card.children[1];
+    const panel = card.children[2];
+
+    card.style.background = F.main(s.main);
+    hero.style.background = F.hero(s.hero);
+    hero.children[0].style.background = s.success[0];
+    hero.children[1].style.background = s.warning[0];
+
+    const [st1, st2] = row.children;
+    st1.style.background = F.stat(s.stat);
+    st2.style.background = F.stat(s.stat);
+    st1.firstElementChild.style.background = s.success[0];
+    st2.firstElementChild.style.background = s.warning[0];
+
+    panel.style.background = F.panel(s.panel);
+    const bars = panel.children;
+    const heights = ["52%", "82%", "44%", "70%"];
+    const colors = [s.chart1[0], s.chart2[0], s.chart3[0], s.chart4[0]];
+    for (let b = 0; b < bars.length; b++) {
+      bars[b].style.background = colors[b];
+      bars[b].style.height = heights[b];
+    }
+  });
+}
+
+function buildCss(t) {
+  const s = state[t];
+  const selector = t === "EVA-01" ? ":root" : `[data-theme="${t}"]`;
+  const lines = ROWS.map(r => {
+    const value = r.alpha ? `rgba(${hexToRgb(s[r.key][0])}, ${(s.borderA / 100).toFixed(2)})` : (r.fmt ? r.fmt(s[r.key]) : s[r.key][0]);
+    return `  ${r.css}: ${value};`;
+  });
+  return `/* ${t} · ${NAMES[t]} */\n${selector} {\n${lines.join("\n")}\n}\n`;
+}
+
+function copyCss(t) {
+  const text = buildCss(t);
+  const done = () => toast(`已复制 ${t} 嘅 CSS`);
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+
+function fallbackCopy(text, cb) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); cb(); } catch (e) {}
+  document.body.removeChild(ta);
+}
+
+let toastTimer = null;
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("on"), 1600);
+}
+
+document.getElementById("resetAll").addEventListener("click", () => {
+  state = clone(DEFAULTS);
+  save();
+  grid.innerHTML = "";
+  renderHead();
+  renderRows();
+  renderPreview();
+  toast("已还原默认色");
+});
+
+renderHead();
+renderRows();
+renderPreview();
+</script>
+</body>
+</html>

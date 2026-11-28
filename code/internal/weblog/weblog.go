@@ -163,11 +163,12 @@ type SourceQuery struct {
 
 // StatusPathQuery 某个 HTTP 状态码下的访问路径 Top N
 type StatusPathQuery struct {
-	Status string      `json:"status"`
-	From   int64       `json:"from"`
-	To     int64       `json:"to"`
-	Total  int         `json:"total"` // 该状态码在窗口内的请求总数
-	Paths  []PathCount `json:"paths"`
+	Status  string      `json:"status"`
+	From    int64       `json:"from"`
+	To      int64       `json:"to"`
+	Total   int         `json:"total"`   // 该状态码在窗口内的请求总数（来自状态码分布，始终完整）
+	Covered int         `json:"covered"` // 其中记录了路径明细的次数（旧聚合或路径未进 Top 200 时会小于 Total）
+	Paths   []PathCount `json:"paths"`
 }
 
 // Query 一次访问分析的聚合结果
@@ -949,6 +950,7 @@ func (c *Collector) PathsByStatus(status, rangeKey string, n int) StatusPathQuer
 
 	paths := map[string]int{}
 	total := 0
+	covered := 0
 	cache := map[int64]*hourBucket{}
 	for h := from.Truncate(time.Hour).Unix(); h <= now.Truncate(time.Hour).Unix(); h += int64(time.Hour / time.Second) {
 		var b *hourBucket
@@ -961,14 +963,20 @@ func (c *Collector) PathsByStatus(status, rangeKey string, n int) StatusPathQuer
 			b = c.loadHour(h)
 			cache[h] = b
 		}
+		// 总次数以状态码分布为准：旧版聚合文件没有路径明细，Top 200 之外的
+		// 路径明细也会被裁剪，用 PathStatus 累加会得出偏小的数字
+		total += b.Statuses[status]
 		for p, m := range b.PathStatus {
 			if v := m[status]; v > 0 {
 				paths[p] += v
-				total += v
+				covered += v
 			}
 		}
 	}
-	return StatusPathQuery{Status: status, From: from.Unix(), To: now.Unix(), Total: total, Paths: topPaths(paths, n)}
+	if covered > total {
+		covered = total
+	}
+	return StatusPathQuery{Status: status, From: from.Unix(), To: now.Unix(), Total: total, Covered: covered, Paths: topPaths(paths, n)}
 }
 
 // badOf 统计一个小时内 4xx / 5xx 请求数（由状态码分布推导，兼容旧版聚合文件）

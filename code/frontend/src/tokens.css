@@ -1,0 +1,213 @@
+/* ============================================================
+   设计令牌（Design Tokens）
+   ------------------------------------------------------------
+   styles.css / App.jsx 只引用这里的令牌，不再直接写颜色。
+   换主题时：复制一个 [data-theme="xxx"] 块，覆盖需要的令牌即可。
+   令牌分两类：
+     1) 语义令牌：--text、--brand、--success、--surface-panel 等
+     2) RGB 三元组：--brand-rgb 等，供 rgba() 叠加透明度使用
+   ============================================================ */
+
+:root {
+  color-scheme: dark;
+
+  --white: #ffffff;
+  --radius: 16px;
+
+  /* ---------- 文字 ---------- */
+  --text-strong: var(--white);
+  --text: #ece9ff;
+  --text-rgb: 236, 233, 255;
+  --text-dim: #b3aada;
+  --text-faint: #9389bd;
+  --text-hero-sub: #d5d9fb;
+  --text-hero-desc: #ccd0ee;
+  --text-card-foot: #c5c9ed;
+  --text-seg: #d2d4f1;
+  --text-accent: #cfd4ff;
+  --text-map: #e6e2ff;
+  --text-log-time: #b3a9d8;
+  --text-hint: #aeb8ee;
+  --dot-idle: #8a83b8;
+  --dot-off: #666666;
+  --text-burst: #ffe6f4;
+
+  /* ---------- 品牌紫（初号机：沿用原界面靛紫 #7C5CFF / 深紫 #4B2FC4） ---------- */
+  --brand: #7c5cff;
+  --brand-rgb: 124, 92, 255;
+  --brand-strong: #8b6bff;
+  --brand-strong-rgb: 139, 107, 255;
+  --brand-deep: #4b2fc4;
+  --brand-blue: #7c5cff;
+  --brand-light: #b9a6ff;
+  --brand-link: #cfd4ff;
+  --brand-hint: #d9defe;
+  --brand-muted: #b3aada;
+  --brand-soft: #ece9ff;
+  --brand-label: #d5d9fb;
+  --brand-vivid: #9b7cff;
+  --brand-vivid-rgb: 155, 124, 255;
+  --brand-halo: #8b6bff;
+
+  /* 半透明叠加用的品牌色 */
+  --brand-line-rgb: 150, 160, 255;
+  --brand-line-strong-rgb: 165, 175, 255;
+  --brand-line-warm-rgb: 170, 180, 255;
+  --brand-line-bright-rgb: 195, 200, 255;
+  --brand-line-alt-rgb: 124, 92, 255;
+  --brand-soft-rgb: 120, 100, 240;
+  --brand-soft-2-rgb: 135, 115, 250;
+  --brand-track-rgb: 190, 195, 255;
+  --brand-chip-rgb: 205, 210, 255;
+  --brand-halo-rgb: 130, 110, 245;
+  --brand-logo-1-rgb: 124, 92, 255;
+  --brand-logo-2-rgb: 75, 47, 196;
+  --brand-halo-2-rgb: 110, 80, 235;
+  --brand-halo-3-rgb: 60, 40, 140;
+
+  /* 深色装饰光晕（页面/英雄区/卡片阴影） */
+  --brand-logo-3-rgb: 40, 42, 95;
+  --brand-logo-4-rgb: 42, 44, 100;
+  --brand-logo-5-rgb: 40, 42, 96;
+  --brand-logo-6-rgb: 33, 34, 78;
+  --brand-logo-7-rgb: 110, 80, 235;
+  --brand-logo-8-rgb: 136, 212, 80;
+  --brand-logo-9-rgb: 75, 47, 196;
+  --brand-blue-rgb: 124, 92, 255;
+
+  /* ---------- 状态色：成功 ---------- */
+  --success: #88d450;
+  --success-rgb: 136, 212, 80;
+  --success-bright: #a3e86b;
+  --success-light: #bdf08f;
+  --success-light-rgb: 189, 240, 143;
+  --success-mint: #9ade68;
+  --success-deep: #4f8f22;
+  --success-pale: #a8e37c;
+  --success-glow-rgb: 136, 220, 90;
+  --on-success: #122008;
+
+  /* ---------- 状态色：警示 ---------- */
+  --warning: #f5c024;
+  --warning-rgb: 245, 192, 36;
+  --warning-strong: #ffd34d;
+  --warning-deep: #d19c00;
+  --warning-light: #ffdf7a;
+  --warning-pale: #ffdc6e;
+  --warning-pale-2: #ffe28a;
+  --warning-gold: #ffd24a;
+  --warning-amber: #ffb03a;
+  --warning-mid: #f2b94f;
+  --warning-border: #ffd35c;
+  --warning-soft-rgb: 245, 192, 36;
+  --warning-soft-2-rgb: 250, 200, 60;
+  --warning-border-rgb: 245, 192, 36;
+  --warning-pale-rgb: 255, 220, 110;
+  --warning-gold-rgb: 255, 196, 70;
+
+  /* ---------- 状态色：危险 ---------- */
+  --danger: #e0566f;
+  --danger-rgb: 224, 86, 111;
+  --danger-soft: #ec7d92;
+  --danger-deep: #c23a54;
+  --danger-light: #ee8fa1;
+  --danger-hot: #ff3d6e;
+  --danger-magenta: #ff6bd0;
+  --danger-text: #f0a3b1;
+  --danger-text-2: #f0a3b1;
+  --danger-hot-rgb: 255, 90, 120;
+  --danger-pink-rgb: 255, 130, 200;
+  --danger-mag-rgb: 255, 120, 180;
+
+  /* ---------- 状态色：信息 ---------- */
+  --info: #6c9cff;
+  --info-rgb: 108, 156, 255;
+  --info-deep: #3d6cd0;
+  --info-mid: #5a8aff;
+  --info-light: #8fb6ff;
+  --info-glow-rgb: 90, 140, 255;
+  --info-light-rgb: 143, 182, 255;
+
+  /* ---------- 背景表面 ---------- */
+  --surface-page: #120c30;
+  --surface-deep-rgb: 12, 8, 36;
+  --surface-void-rgb: 8, 5, 22;
+  --surface-sidebar-rgb: 16, 10, 44;
+  --surface-raised-rgb: 34, 38, 86;
+  --surface-sticky-rgb: 36, 40, 90;
+  --surface-sticky-2-rgb: 32, 36, 82;
+  --surface-menu-rgb: 20, 14, 52;
+  --surface-map-rgb: 35, 38, 79;
+  --surface-map-hover-rgb: 52, 56, 110;
+  --surface-track-shadow-rgb: 14, 10, 38;
+  --overlay-rgb: 255, 255, 255;
+  --shadow-rgb: 0, 0, 0;
+
+  /* ---------- 渐变 ---------- */
+  --grad-page:
+    radial-gradient(1200px 600px at 85% -10%, rgba(110, 72, 230, 0.30), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgba(80, 50, 180, 0.26), transparent 60%),
+    var(--surface-page);
+  --grad-main:
+    radial-gradient(ellipse at 75% 12%, rgba(120, 90, 235, 0.28), transparent 35%),
+    radial-gradient(ellipse at 96% 100%, rgba(90, 60, 200, 0.26), transparent 36%),
+    linear-gradient(125deg, #1e1a4a 0%, #120c30 45%, #1a1440 100%);
+  --grad-panel: linear-gradient(158deg, #2f3372 0%, #23264f 100%);
+  --grad-hero: linear-gradient(112deg, #2b2d64 0%, #322d7b 48%, #41329b 100%);
+  --grad-stat: linear-gradient(152deg, #2e3276 0%, #232651 56%, #292d6c 100%);
+  --grad-brand: linear-gradient(135deg, #7c5cff, #4b2fc4);
+  --grad-feature-on: linear-gradient(160deg, rgba(124, 92, 255, 0.32), rgba(75, 47, 196, 0.28));
+  --grad-success: linear-gradient(135deg, #6fc23a, #4f8f22);
+  --grad-bar-success: linear-gradient(90deg, #88d450, #bdf08f);
+  --grad-bar-info: linear-gradient(90deg, #3d6cd0, #8fb6ff);
+  --grad-bar-info-mid: linear-gradient(90deg, #5a8aff, #8fb6ff);
+  --grad-bar-warning: linear-gradient(90deg, #d19c00, #ffdf7a);
+  --grad-stat-text: linear-gradient(120deg, #cfc2ff, #8b6bff);
+  --grad-proc: linear-gradient(90deg, #8b6bff, #88d450);
+  --grad-web: linear-gradient(90deg, #7c5cff, #88d450);
+  --grad-chart-line: linear-gradient(180deg, #b9a6ff, #88d450);
+  --hero-halo: radial-gradient(50% 50% at 50% 56%, rgba(150, 118, 255, 0.34) 0%, rgba(120, 88, 232, 0.15) 46%, rgba(90, 60, 200, 0) 74%);
+  --sync-track: linear-gradient(90deg, rgba(180, 189, 255, 0.18) 0 76.9%, rgba(255, 130, 200, 0.24) 76.9% 100%);
+  --sync-fill: linear-gradient(90deg, #88d450 0%, #f5c024 48%, #8b6bff 100%);
+  --sync-fill-low: linear-gradient(90deg, #ff5a78, #ff9ab0);
+  --sync-fill-weak: linear-gradient(90deg, #f2b45a, #ffd98a);
+  --sync-fill-burst: linear-gradient(90deg, #ffb03a 0%, #ff6bd0 55%, #ff3d6e 100%);
+  --sync-streak: repeating-linear-gradient(125deg, rgba(255, 255, 255, 0.26) 0 6px, rgba(255, 255, 255, 0) 6px 18px);
+  --sync-dot-1: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.95) 0 1px, rgba(170, 235, 255, 0.4) 2.2px, rgba(160, 230, 255, 0) 4.6px);
+  --sync-dot-2: radial-gradient(circle at 50% 58%, rgba(222, 248, 255, 0.9) 0 1.4px, rgba(150, 220, 255, 0.35) 2.6px, rgba(140, 215, 255, 0) 5px);
+
+  /* ---------- 地图 ---------- */
+  --map-base: #23264f;
+  --map-rgb: 136, 212, 80;
+  --map-back-text: #d8f5c0;
+  --border-hint: #8b93d8;
+
+  /* ---------- 同步条光子/爆闪 ---------- */
+  --sync-glow-1-rgb: 90, 210, 255;
+  --sync-glow-2-rgb: 120, 200, 255;
+  --sync-glow-3-rgb: 130, 220, 255;
+  --sync-glow-4-rgb: 150, 230, 255;
+  --sync-glow-5-rgb: 110, 200, 255;
+  --burst-pink-rgb: 255, 120, 190;
+
+  /* ---------- 图表 ---------- */
+  --chart-1: #88d450;
+  --chart-2: #7c5cff;
+  --chart-3: #6c9cff;
+  --chart-4: #f5c024;
+  --chart-5: #e0566f;
+  --chart-6: #b3aada;
+  --chart-point: #b9a6ff;
+  --chart-point-active: #d7ccff;
+  --chart-point-border: #171232;
+  --chart-bad-start: #e0566f;
+  --chart-bad-end: #8e2540;
+
+  /* ---------- 既有语义别名 ---------- */
+  --panel: var(--grad-panel);
+  --panel-border: rgba(150, 160, 255, 0.26);
+  --accent: var(--brand);
+  --accent-soft: rgba(var(--brand-rgb), 0.16);
+  --green: var(--success);
+  --radius: 16px;
+}
