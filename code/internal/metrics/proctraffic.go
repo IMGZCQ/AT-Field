@@ -17,10 +17,12 @@ import (
 // 分钟级聚合先放内存，每分钟落盘一行，避免每次采样都写硬盘。
 const (
 	procSampleInterval = 3 * time.Second
-	procRetain         = 7 * 24 * time.Hour // 明细与采样数据同样保留 7 天
-	procMinuteKeep     = 25 * time.Hour     // 分钟桶只留最近 25 小时，更早的合并为小时桶
+	procRetain         = 30 * 24 * time.Hour // 明细与采样数据同样保留 30 天
+	procMinuteKeep     = 25 * time.Hour      // 分钟桶只留最近 25 小时，更早的合并为小时桶
 	procMaxLines       = 20000
-	procMaxGap         = 120 // 采样中断超过该秒数则丢弃旧快照，避免把缺口算进一分钟
+	procMaxGap         = 120             // 采样中断超过该秒数则丢弃旧快照，避免把缺口算进一分钟
+	procFlushEvery     = 5 * time.Minute // 分钟行攒够一批或到点才落盘，减少小写次数
+	procFlushBytes     = 8 * 1024        // 缓冲攒到该量就主动刷一次
 )
 
 // ProcTrafficPoint 单个进程在时间窗口内的流量（字节）
@@ -60,6 +62,7 @@ type ProcTraffic struct {
 	hour     map[int64]map[string]*procAgg
 	lines    int
 	updated  int64
+	flushAt  time.Time
 
 	stop chan struct{}
 	done chan struct{}
@@ -87,6 +90,7 @@ func OpenProcTraffic(dir string) (*ProcTraffic, error) {
 	}
 	p.file = f
 	p.w = bufio.NewWriterSize(f, 32*1024)
+	p.flushAt = time.Now()
 	p.curStart = time.Now().Unix() / 60 * 60
 	return p, nil
 }
@@ -268,7 +272,7 @@ func (p *ProcTraffic) closeMinute() {
 	}
 }
 
-// pruneLocked 把超过 25 小时的分钟桶并入小时桶，并清掉 7 天前的数据
+// pruneLocked 把超过 25 小时的分钟桶并入小时桶，并清掉 30 天前的数据
 func (p *ProcTraffic) pruneLocked(now int64) {
 	cut := now - int64(procRetain/time.Second)
 	mCut := now - int64(procMinuteKeep/time.Second)
@@ -314,8 +318,12 @@ func (p *ProcTraffic) appendLineLocked(ts int64, bucket map[string]*procAgg) {
 	if _, err := p.w.Write(append(raw, '\n')); err != nil {
 		return
 	}
-	_ = p.w.Flush()
 	p.lines++
+	// 定量或定时刷一次：分钟行只有几百字节，每分钟都 flush 属于无谓的小写
+	if p.w.Buffered() >= procFlushBytes || time.Since(p.flushAt) >= procFlushEvery {
+		_ = p.w.Flush()
+		p.flushAt = time.Now()
+	}
 	if p.lines > procMaxLines {
 		p.rewriteLocked()
 	}
@@ -330,6 +338,7 @@ func (p *ProcTraffic) rewriteLocked() {
 	if nf, err := os.OpenFile(p.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
 		p.file = nf
 		p.w = bufio.NewWriterSize(nf, 32*1024)
+		p.flushAt = time.Now()
 	} else {
 		p.file = nil
 		p.w = nil

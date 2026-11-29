@@ -151,3 +151,190 @@ func TestClientIPFromProxy(t *testing.T) {
 		t.Fatalf("公网来源 IP 不应被替换: %q", got)
 	}
 }
+
+func TestSaveKeepsBadPaths(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	hour := now.Truncate(time.Hour).Unix()
+	c := &Collector{dir: dir, hour: hour, bucket: newBucket(hour), lastSave: now, dirty: true}
+
+	// 200 条高访问量的正常路径占满 Top 200
+	for i := 0; i < maxPathsPerHour; i++ {
+		p := fmt.Sprintf("/ok/%03d", i)
+		n := 1000 - i
+		c.bucket.Paths[p] = n
+		c.bucket.PathStatus[p] = map[string]int{"200": n}
+		c.bucket.Statuses["200"] += n
+		c.bucket.Total += n
+	}
+	// 低访问量但全部是 4xx 的路径，总量排不进 Top 200
+	c.bucket.Paths["/hidden/bad"] = 5
+	c.bucket.PathStatus["/hidden/bad"] = map[string]int{"404": 5}
+	c.bucket.Statuses["404"] += 5
+	c.bucket.Total += 5
+
+	c.mu.Lock()
+	c.saveLocked()
+	c.mu.Unlock()
+
+	b := c.loadHour(hour)
+	if b.Paths["/hidden/bad"] != 5 {
+		t.Fatalf("异常路径未保留在 Paths: %+v", b.Paths["/hidden/bad"])
+	}
+	if b.PathStatus["/hidden/bad"]["404"] != 5 {
+		t.Fatalf("异常路径的状态明细未保留: %+v", b.PathStatus["/hidden/bad"])
+	}
+	if len(b.Paths) != maxPathsPerHour+1 {
+		t.Fatalf("路径数 = %d, 期望 %d", len(b.Paths), maxPathsPerHour+1)
+	}
+
+	q := c.PathsByStatus("404", "1h", 10)
+	if q.Total != 5 || q.Covered != 5 {
+		t.Fatalf("404 路径统计 = %d/%d, 期望 5/5", q.Total, q.Covered)
+	}
+	if len(q.Paths) != 1 || q.Paths[0].Path != "/hidden/bad" {
+		t.Fatalf("未找到被额外保留的异常路径: %+v", q.Paths)
+	}
+}
+
+func TestPathsByStatusAggregate(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	cur := now.Truncate(time.Hour).Unix()
+	step := int64(time.Hour / time.Second)
+	c := &Collector{dir: dir, hour: cur, bucket: newBucket(cur)}
+
+	b1 := newBucket(cur - step)
+	b1.Statuses = map[string]int{"404": 3, "500": 2, "200": 10}
+	b1.PathStatus = map[string]map[string]int{
+		"/a": {"404": 3},
+		"/b": {"500": 2},
+		"/c": {"200": 10},
+	}
+	b2 := newBucket(cur - 2*step)
+	b2.Statuses = map[string]int{"403": 4}
+	b2.PathStatus = map[string]map[string]int{
+		"/a": {"403": 3},
+		"/d": {"403": 1},
+	}
+	raw1, _ := json.Marshal(b1)
+	raw2, _ := json.Marshal(b2)
+	if err := os.WriteFile(c.pathFor(cur-step), raw1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.pathFor(cur-2*step), raw2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		status  string
+		total   int
+		covered int
+		path    string
+		count   int
+	}{
+		{"bad", 9, 9, "/a", 6},
+		{"4xx", 7, 7, "/a", 6},
+		{"5xx", 2, 2, "/b", 2},
+		{"404", 3, 3, "/a", 3},
+	}
+	for _, tc := range cases {
+		q := c.PathsByStatus(tc.status, "1d", 10)
+		if q.Status != tc.status {
+			t.Fatalf("Status = %q, 期望 %q", q.Status, tc.status)
+		}
+		if q.Total != tc.total || q.Covered != tc.covered {
+			t.Fatalf("%s 汇总 = %d/%d, 期望 %d/%d", tc.status, q.Total, q.Covered, tc.total, tc.covered)
+		}
+		found := false
+		for _, p := range q.Paths {
+			if p.Path == tc.path {
+				found = p.Count == tc.count
+			}
+		}
+		if !found {
+			t.Fatalf("%s 路径 Top 未包含 %s=%d: %+v", tc.status, tc.path, tc.count, q.Paths)
+		}
+	}
+}
+
+func TestOldFormatCompat(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	cur := now.Truncate(time.Hour).Unix()
+	c := &Collector{dir: dir, hour: cur, bucket: newBucket(cur)}
+
+	// 旧版聚合文件没有 pathStatus 字段
+	b := newBucket(cur - int64(time.Hour/time.Second))
+	b.Total = 2
+	b.Paths = map[string]int{"/x": 2}
+	b.Statuses = map[string]int{"404": 2}
+	b.PathStatus = nil
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "pathStatus") {
+		t.Fatalf("测试数据不应包含 pathStatus: %s", raw)
+	}
+	if err := os.WriteFile(c.pathFor(b.Hour), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	q := c.PathsByStatus("404", "1d", 10)
+	if q.Total != 2 || q.Covered != 0 || len(q.Paths) != 0 {
+		t.Fatalf("旧格式 404 = %d/%d/%d, 期望 2/0/0", q.Total, q.Covered, len(q.Paths))
+	}
+	qb := c.PathsByStatus("bad", "1d", 10)
+	if qb.Total != 2 {
+		t.Fatalf("旧格式 bad 汇总 = %d, 期望 2", qb.Total)
+	}
+	if all := c.Query("1d"); all.Bad != 2 {
+		t.Fatalf("旧格式异常请求总数 = %d, 期望 2", all.Bad)
+	}
+}
+
+func TestLoadHourCachedLimit(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	cur := now.Truncate(time.Hour).Unix()
+	step := int64(time.Hour / time.Second)
+	c := &Collector{dir: dir, hour: cur, bucket: newBucket(cur)}
+
+	// 当前小时走内存 bucket，不进入跨请求缓存
+	c.Query("1h")
+	c.cacheMu.Lock()
+	_, hasCur := c.hourCache[cur]
+	c.cacheMu.Unlock()
+	if hasCur {
+		t.Fatal("当前小时不应进入封盘缓存")
+	}
+
+	// 写入并载入超过上限的封盘小时，验证容量不会被突破
+	for i := 1; i <= maxHourCache+5; i++ {
+		h := cur - int64(i)*step
+		b := newBucket(h)
+		b.Total = i
+		raw, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(c.pathFor(h), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= maxHourCache+5; i++ {
+		c.loadHourCached(cur - int64(i)*step)
+	}
+	c.cacheMu.Lock()
+	n := len(c.hourCache)
+	keys := len(c.cacheKeys)
+	_, stillCur := c.hourCache[cur]
+	c.cacheMu.Unlock()
+	if n != maxHourCache || keys != maxHourCache {
+		t.Fatalf("缓存条目 = %d/%d, 期望上限 %d", n, keys, maxHourCache)
+	}
+	if stillCur {
+		t.Fatal("当前小时不应进入封盘缓存")
+	}
+}

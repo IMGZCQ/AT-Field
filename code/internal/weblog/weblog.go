@@ -26,6 +26,10 @@ const (
 	maxIPsPerHour = 400
 	// maxPathsPerHour 单小时最多保留的路径数
 	maxPathsPerHour = 200
+	// maxBadPathsPerHour 在 Top 路径之外额外保留的异常状态（4xx / 5xx）路径数
+	maxBadPathsPerHour = 50
+	// maxHourCache 跨请求缓存的已封盘小时数上限（约 14 天），防止长期运行时内存膨胀
+	maxHourCache = 336
 	// maxIPsPerPath 单小时每条路径最多保留的来源 IP 数
 	maxIPsPerPath = 10
 	// PathIPRetentionDays 路径-来源 IP 关联的保留天数（比整体聚合短，控制磁盘占用）
@@ -211,6 +215,11 @@ type Collector struct {
 	lastEvt   int64
 	started   int64
 	lastSave  time.Time
+
+	// 已封盘小时的聚合缓存（当前小时直接读内存 bucket，不进入缓存，保证实时）
+	cacheMu   sync.Mutex
+	hourCache map[int64]*hourBucket
+	cacheKeys []int64 // 按载入先后记录，超出上限时淘汰最早的一条
 
 	stop chan struct{}
 	done chan struct{}
@@ -436,7 +445,7 @@ func (c *Collector) addLineLocked(line string) {
 		b.PathStatus[path] = ps
 	}
 	ps[m[4]]++
-	if m[4][0] == '4' || m[4][0] == '5' {
+	if isBadCode(m[4]) {
 		b.Bad[ts.Minute()/10]++
 		b.IPBad[ip]++
 		c.noteBadLocked(ip, ts.Unix())
@@ -636,13 +645,50 @@ func (c *Collector) saveLocked() {
 	c.bucket.IPs = topN(c.bucket.IPs, maxIPsPerHour)
 	c.bucket.IPBad = topN(c.bucket.IPBad, maxIPsPerHour)
 	c.bucket.Paths = topN(c.bucket.Paths, maxPathsPerHour)
-	// 按状态码筛选用的明细跟随 Paths 一起裁剪，避免低排名路径的状态分布无限堆积
+	// 按状态码筛选用的明细跟随 Paths 裁剪；但异常状态路径（4xx / 5xx）即使总访问量
+	// 未进 Top 200 也额外保留一批，否则会出现「有异常次数却没有路径明细」。
 	if len(c.bucket.PathStatus) > 0 {
-		ps := make(map[string]map[string]int, len(c.bucket.Paths))
+		ps := make(map[string]map[string]int, len(c.bucket.Paths)+maxBadPathsPerHour)
 		for p, m := range c.bucket.PathStatus {
 			if _, ok := c.bucket.Paths[p]; ok && len(m) > 0 {
 				ps[p] = m
 			}
+		}
+		type badPath struct {
+			path string
+			bad  int
+		}
+		extra := make([]badPath, 0, maxBadPathsPerHour)
+		for p, m := range c.bucket.PathStatus {
+			if _, ok := c.bucket.Paths[p]; ok {
+				continue
+			}
+			bad := 0
+			for code, v := range m {
+				if isBadCode(code) {
+					bad += v
+				}
+			}
+			if bad > 0 {
+				extra = append(extra, badPath{path: p, bad: bad})
+			}
+		}
+		sort.Slice(extra, func(i, j int) bool {
+			if extra[i].bad != extra[j].bad {
+				return extra[i].bad > extra[j].bad
+			}
+			return extra[i].path < extra[j].path
+		})
+		if len(extra) > maxBadPathsPerHour {
+			extra = extra[:maxBadPathsPerHour]
+		}
+		for _, e := range extra {
+			total := 0
+			for _, v := range c.bucket.PathStatus[e.path] {
+				total += v
+			}
+			c.bucket.Paths[e.path] = total
+			ps[e.path] = c.bucket.PathStatus[e.path]
 		}
 		c.bucket.PathStatus = ps
 	}
@@ -690,6 +736,44 @@ func (c *Collector) loadHour(hour int64) *hourBucket {
 	}
 	b.Hour = hour
 	return &b
+}
+
+// isBadCode 判断状态码是否为异常请求（4xx / 5xx）
+func isBadCode(code string) bool {
+	return code != "" && (code[0] == '4' || code[0] == '5')
+}
+
+// loadHourCached 读取已封盘小时的聚合并缓存，带容量上限（maxHourCache）防止
+// 长期运行时内存膨胀。当前小时始终由调用方直接使用内存中的 bucket，不经过这里，
+// 因此不会把仍在写入的数据缓存成旧值。
+func (c *Collector) loadHourCached(hour int64) *hourBucket {
+	c.cacheMu.Lock()
+	if b, ok := c.hourCache[hour]; ok {
+		c.cacheMu.Unlock()
+		return b
+	}
+	c.cacheMu.Unlock()
+
+	b := c.loadHour(hour)
+
+	c.cacheMu.Lock()
+	if c.hourCache == nil {
+		c.hourCache = make(map[int64]*hourBucket)
+	}
+	if got, ok := c.hourCache[hour]; ok {
+		// 并发请求已先缓存，复用同一份结果
+		b = got
+	} else {
+		c.hourCache[hour] = b
+		c.cacheKeys = append(c.cacheKeys, hour)
+		for len(c.cacheKeys) > maxHourCache {
+			old := c.cacheKeys[0]
+			c.cacheKeys = c.cacheKeys[1:]
+			delete(c.hourCache, old)
+		}
+	}
+	c.cacheMu.Unlock()
+	return b
 }
 
 // prune 删除超过保留期的聚合文件：h-* 保留 RetentionDays 天，p-*（路径-来源关联）保留 PathIPRetentionDays 天
@@ -753,7 +837,7 @@ func (c *Collector) Query(rangeKey string) Query {
 		if h == curHour && cur != nil {
 			b = cur
 		} else {
-			b = c.loadHour(h)
+			b = c.loadHourCached(h)
 		}
 		cache[h] = b
 		return b
@@ -932,14 +1016,30 @@ func (c *Collector) PathSources(path, rangeKey string, n int) SourceQuery {
 	}
 }
 
-// PathsByStatus 返回指定窗口内某个状态码对应的访问路径 Top N，
-// 用于「被访问路径」面板按状态码细分结果（明细只保留最近 RetentionDays 天）。
+// statusMatcher 返回状态码匹配函数："bad" 匹配全部 4xx / 5xx，"4xx" / "5xx"
+// 匹配对应区间，其它按精确状态码匹配（如 404 / 500）。
+func statusMatcher(status string) func(string) bool {
+	switch status {
+	case "bad":
+		return isBadCode
+	case "4xx":
+		return func(code string) bool { return code != "" && code[0] == '4' }
+	case "5xx":
+		return func(code string) bool { return code != "" && code[0] == '5' }
+	default:
+		return func(code string) bool { return code == status }
+	}
+}
+
+// PathsByStatus 返回指定窗口内某个状态码（或 bad / 4xx / 5xx 汇总）对应的
+// 访问路径 Top N，用于「被访问路径」面板按状态码细分结果。
 func (c *Collector) PathsByStatus(status, rangeKey string, n int) StatusPathQuery {
 	now := time.Now()
 	from := rangeFrom(rangeKey, now)
 	if n <= 0 {
 		n = 10
 	}
+	match := statusMatcher(status)
 	c.mu.Lock()
 	curHour := c.hour
 	var cur *hourBucket
@@ -960,16 +1060,22 @@ func (c *Collector) PathsByStatus(status, rangeKey string, n int) StatusPathQuer
 		case cache[h] != nil:
 			b = cache[h]
 		default:
-			b = c.loadHour(h)
+			b = c.loadHourCached(h)
 			cache[h] = b
 		}
 		// 总次数以状态码分布为准：旧版聚合文件没有路径明细，Top 200 之外的
 		// 路径明细也会被裁剪，用 PathStatus 累加会得出偏小的数字
-		total += b.Statuses[status]
+		for code, v := range b.Statuses {
+			if match(code) {
+				total += v
+			}
+		}
 		for p, m := range b.PathStatus {
-			if v := m[status]; v > 0 {
-				paths[p] += v
-				covered += v
+			for code, v := range m {
+				if v > 0 && match(code) {
+					paths[p] += v
+					covered += v
+				}
 			}
 		}
 	}
@@ -983,7 +1089,7 @@ func (c *Collector) PathsByStatus(status, rangeKey string, n int) StatusPathQuer
 func badOf(b *hourBucket) int {
 	n := 0
 	for code, v := range b.Statuses {
-		if code != "" && (code[0] == '4' || code[0] == '5') {
+		if isBadCode(code) {
 			n += v
 		}
 	}

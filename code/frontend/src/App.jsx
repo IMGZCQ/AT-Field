@@ -3,7 +3,6 @@ import { api } from './api.js'
 import worldMap from './worldMap.js'
 import chinaMap from './chinaMap.js'
 
-import appIcon from './assets/icon.png'
 import appIconHd from './assets/ui/app_icon_hd.png'
 import domeImg from './assets/ui/hero_shield.webp'
 import badgeOn from './assets/ui/badge_on.png'
@@ -159,7 +158,7 @@ const LineChart = React.memo(function LineChart({ points, height = 220, yMax = 1
   const fmt = (ts) => {
     const d = new Date(ts * 1000)
     const p = (n) => String(n).padStart(2, '0')
-    if (range === '7d') return `${d.getMonth() + 1}/${d.getDate()}`
+    if (range === '7d' || range === '30d') return `${d.getMonth() + 1}/${d.getDate()}`
     return `${p(d.getHours())}:${p(d.getMinutes())}`
   }
   const lastX = Math.min(xs(points.length - 1), W - padR - 4)
@@ -316,9 +315,8 @@ const FeatureCard = ({ img, title, desc, enabled, onClick }) => (
 )
 
 /* ---------- 时间范围选择 ---------- */
-const RANGES = [['1h', '1小时'], ['1d', '1天'], ['7d', '7天']]
-// 访问分析额外支持 30 天（聚合数据保留 30 天）
-const WEB_RANGES = [['1h', '1小时'], ['1d', '1天'], ['7d', '7天'], ['30d', '30天']]
+// 访问分析与实时连接共用四档：采样聚合同样保留 30 天
+const RANGES = [['1h', '1小时'], ['1d', '1天'], ['7d', '7天'], ['30d', '30天']]
 const RangePicker = ({ value, onChange, items = RANGES }) => (
   <div className="range-picker">
     {items.map(([v, label]) => (
@@ -1029,11 +1027,15 @@ function Logs() {
 
 /* ---------- 页面：访问分析 ---------- */
 const statusTone = (code) => {
+  if (code === 'bad') return 'st-bad'
   if (/^5/.test(code)) return 'st-bad'
   if (/^4/.test(code)) return 'st-warn'
   if (/^3/.test(code)) return 'st-info'
   return 'st-ok'
 }
+
+// 状态码筛选的可读标签：'bad' 是 4xx / 5xx 汇总，其余为具体状态码
+const filterLabel = (f) => (f === 'bad' ? '异常（4xx / 5xx）' : `状态码 ${f}`)
 
 function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [], onBanScans, scanActing, scanMsg }) {
   const [open, setOpen] = useState('')
@@ -1272,7 +1274,7 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
                 <div className="panel-title"><Icon name="net" size={16} /> 被访问路径 Top</div>
                 <div className="panel-sub">
                   {pathFilter
-                    ? `仅看状态码 ${pathFilter} · 点击状态码可切换`
+                    ? `仅看${filterLabel(pathFilter)} · 点击状态码可切换`
                     : '已去除查询参数 · 点击路径查看来源 IP'}
                 </div>
               </div>
@@ -1286,12 +1288,12 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
                     {!pathFilter
                       ? '该时段暂无访问记录'
                       : statusPaths.loading
-                      ? '正在统计该状态码的路径…'
+                      ? '正在统计该筛选的路径…'
                       : statusPaths.err
                       ? `路径加载失败：${statusPaths.err}`
                       : statusPaths.data && statusPaths.data.total > 0
-                      ? `该时段有 ${statusPaths.data.total} 次 ${pathFilter} 访问，但无路径明细`
-                      : `该时段没有 ${pathFilter} 状态码的访问记录`}
+                      ? `该时段有 ${statusPaths.data.total} 次${filterLabel(pathFilter)}访问，但无路径明细`
+                      : `该时段没有${filterLabel(pathFilter)}的访问记录`}
                   </div>
                 ) : (
                   <div className="web-path-list">
@@ -1345,7 +1347,7 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
                 <div className="path-filter-foot">
                   {pathFilter && statusPaths.data ? (
                     <>
-                      状态码 {pathFilter} 共 {statusPaths.data.total} 次
+                       {filterLabel(pathFilter)} 共 {statusPaths.data.total} 次
                       {(statusPaths.data.total - (statusPaths.data.covered || 0)) > 0
                         ? ` · 另有 ${statusPaths.data.total - (statusPaths.data.covered || 0)} 次无路径明细`
                         : ''}
@@ -1366,6 +1368,17 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
                     >
                       全部<i>{statuses.reduce((a, s) => a + s.count, 0)}</i>
                     </button>
+                    {bad > 0 && (
+                      <button
+                        type="button"
+                        className={`status-chip st-bad ${pathFilter === 'bad' ? 'on' : ''}`}
+                        aria-pressed={pathFilter === 'bad'}
+                        title={pathFilter === 'bad' ? '取消筛选，返回全部' : '只看 4xx / 5xx 异常请求的访问路径'}
+                        onClick={() => setPathFilter(pathFilter === 'bad' ? '' : 'bad')}
+                      >
+                        异常<i>{bad}</i>
+                      </button>
+                    )}
                     {statuses.map((s) => (
                       <button
                         type="button"
@@ -1478,7 +1491,7 @@ function Network({ data }) {
   // 存储键换到 v2，让升级后的默认值（1 天 / 24 小时）对老用户也生效一次
   const [range, setRange] = useState(() => {
     const v = localStorage.getItem('atff.netRange.v2')
-    return WEB_RANGES.some(([k]) => k === v) ? v : '1d'
+    return RANGES.some(([k]) => k === v) ? v : '1d'
   })
   const [banDur, setBanDur] = useState(() => {
     const v = localStorage.getItem('atff.banDuration.v2')
@@ -1593,10 +1606,6 @@ function Network({ data }) {
   const publicPorts = ports.filter((p) => p.public).length
   const activeSvcs = svcs.filter((s) => s.active).length
   const rangeText = ({ '1h': '1 小时', '1d': '24 小时', '7d': '7 天', '30d': '30 天' })[range] || '24 小时'
-  // 30 天仅用于访问分析；切回实时连接时回到 7 天，避免吞吐趋势图对不上
-  useEffect(() => {
-    if (view !== 'web' && range === '30d') setRange('7d')
-  }, [view, range])
 
   const fmtRemain = (sec) => {
     if (!sec || sec <= 0) return ''
@@ -1782,7 +1791,7 @@ function Network({ data }) {
         </div>
         <div className="net-head-tools">
           <SegTabs value={view} onChange={setView} items={[['web', '访问分析'], ['live', '实时连接']]} />
-          <RangePicker value={range} onChange={setRange} items={view === 'web' ? WEB_RANGES : RANGES} />
+          <RangePicker value={range} onChange={setRange} items={RANGES} />
         </div>
       </div>
       {view === 'live' ? (
@@ -1828,7 +1837,13 @@ function Network({ data }) {
           <div className="panel-sub">巡检时间：{net?.checkedAt ? fmtTime(net.checkedAt) : '—'}</div>
         </div>
         {failed.length === 0 ? (
-          <div className="empty">近 {rangeText}未发现 SSH 失败登录记录</div>
+          <div className="empty">
+            {!net
+              ? '正在读取失败登录记录…'
+              : net.failedKnown === false
+              ? `无法读取失败登录记录：${net.failedErr || 'lastb / journalctl 均不可用'}${net.lastFailedTs ? `；最近一次记录的失败登录：${fmtTime(net.lastFailedTs)}` : ''}`
+              : `近 ${rangeText}未发现 SSH 失败登录记录${net.lastFailedTs ? `（最近一次失败登录：${fmtTime(net.lastFailedTs)}）` : ''}`}
+          </div>
         ) : (
           <div className="ip-table">
             <div className="ip-grid ip-head">
@@ -3128,34 +3143,34 @@ function About({ data }) {
           <div className="about-meta-row"><span>开发者</span><b>米恋泥</b></div>
           <div className="about-meta-row"><span>企鹅群</span><b>1039270739</b></div>
           <div className="about-meta-row">
+            <span>项目地址</span>
+            <a
+              className="about-link"
+              href="https://github.com/IMGZCQ/AT-Field"
+              target="_blank"
+              rel="noopener noreferrer"
+            >IMGZCQ/AT-Field</a>
+          </div>
+          <div className="about-meta-row">
             <span>感谢支持</span>
-            <button type="button" className="pay-link" onClick={() => setShowPay(true)}>投喂入口</button>
+            <button
+              type="button"
+              className="pay-link"
+              aria-expanded={showPay}
+              onClick={() => setShowPay((v) => !v)}
+            >{showPay ? '收起' : '投喂入口'}</button>
           </div>
         </div>
+        {showPay && (
+          <div className="pay-expand">
+            <p className="pay-tip">
+              如果您觉得这个工具对您有帮助，欢迎通过以下方式赞赏支持开发者。<br />
+              您的支持是我持续开发和维护的动力！感谢每一位用户的认可与鼓励。
+            </p>
+            <img src="https://fndesk.imcq.top/?url=pay" alt="投喂二维码" />
+          </div>
+        )}
       </section>
-      {showPay && (
-        <div className="pay-mask" onClick={() => setShowPay(false)}>
-          <div
-            className="pay-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label="投喂入口"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="pay-dialog-head">
-              <strong>投喂入口</strong>
-              <button type="button" className="btn btn-mini" onClick={() => setShowPay(false)}>关闭</button>
-            </div>
-            <div className="pay-body">
-              <p className="pay-tip">
-                如果您觉得这个工具对您有帮助，欢迎通过以下方式赞赏支持开发者。<br />
-                您的支持是我持续开发和维护的动力！感谢每一位用户的认可与鼓励。
-              </p>
-              <img src="https://fndesk.imcq.top/?url=pay" alt="投喂二维码" />
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

@@ -4,9 +4,11 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -271,13 +273,15 @@ func (s *Server) buildOverview() Overview {
 }
 
 // historyRange 根据 range 参数返回采样点数与间隔秒数。
-// 统一 24 点：1h 每 2.5 分钟、1d 每小时、7d 每 7 小时一点。
+// 统一 24 点：1h 每 2.5 分钟、1d 每小时、7d 每 7 小时、30d 每 30 小时一点。
 func historyRange(r *http.Request) (n int, stepSecs int) {
 	switch r.URL.Query().Get("range") {
 	case "1h":
 		return 24, 150
 	case "1d":
 		return 24, 3600
+	case "30d":
+		return 24, 30 * 3600
 	default: // 7d
 		return 24, 7 * 3600
 	}
@@ -346,11 +350,10 @@ func (s *Server) handleNet(w http.ResponseWriter, r *http.Request) {
 	if n <= 0 || n > 60 {
 		n = 7
 	}
-	points := s.coll.NetHistory(n, step)
+	points, traffic := s.coll.NetSeries(n, step)
 	if points == nil {
 		points = []metrics.NetPoint{}
 	}
-	traffic := s.coll.NetTraffic(n, step)
 	if traffic == nil {
 		traffic = []metrics.TrafficPoint{}
 	}
@@ -388,11 +391,18 @@ func (s *Server) handleNet(w http.ResponseWriter, r *http.Request) {
 	sec := s.sec.State()
 	failed := sec.FailedList
 	// 失败登录统计对齐前端所选的时限（1 小时 / 24 小时 / 7 天），按需重新采集。
-	if _, list := s.sec.FailedIn(netWindow(r)); list != nil {
-		failed = list
+	// 同时带回数据源状态：Known=false 表示 lastb / journalctl 都读不到，
+	// 与「读到了但窗口内没有记录」区分，避免空态误报。
+	fs := s.sec.FailedInfo(netWindow(r))
+	if fs.Known {
+		failed = fs.IPs
 	}
 	if failed == nil {
 		failed = []secwatch.FailIP{}
+	}
+	lastFailed := fs.LastTS
+	if lastFailed == 0 {
+		lastFailed = sec.LastFailedTS
 	}
 	banned := sec.BannedIPs
 	if banned == nil {
@@ -411,6 +421,10 @@ func (s *Server) handleNet(w http.ResponseWriter, r *http.Request) {
 		"listenPorts":     ports,
 		"runningServices": running,
 		"failedIPs":       failed,
+		"failedKnown":     fs.Known,
+		"failedSource":    fs.Source,
+		"failedErr":       fs.Err,
+		"lastFailedTs":    lastFailed,
 		"bannedIPs":       banned,
 		"bans":            bans,
 		"banBackend":      banBackend(sec),
@@ -431,7 +445,8 @@ func (s *Server) handleProcTraffic(w http.ResponseWriter, r *http.Request) {
 		updated = s.proc.Updated()
 	}
 	n, step := historyRange(r)
-	for _, p := range s.coll.NetTraffic(n, step) {
+	_, traffic := s.coll.NetSeries(n, step)
+	for _, p := range traffic {
 		hostRx += p.Rx
 		hostTx += p.Tx
 	}
@@ -605,20 +620,27 @@ func (s *Server) handleWebPathSources(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleWebPaths 返回某个状态码下的访问路径 Top，用于「被访问路径」按状态码细分。
+// status 支持：
+//   - 3 位 HTTP 状态码，如 404 / 500；
+//   - bad：所有 4xx / 5xx 异常请求合计；
+//   - 4xx / 5xx：对应区间合计。
 func (s *Server) handleWebPaths(w http.ResponseWriter, r *http.Request) {
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	valid := len(status) == 3 && status[0] >= '1' && status[0] <= '5'
-	for i := 0; valid && i < 3; i++ {
-		if status[i] < '0' || status[i] > '9' {
-			valid = false
+	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	valid := status == "bad" || status == "4xx" || status == "5xx"
+	if !valid && len(status) == 3 && status[0] >= '1' && status[0] <= '5' {
+		valid = true
+		for i := 0; i < 3; i++ {
+			if status[i] < '0' || status[i] > '9' {
+				valid = false
+			}
 		}
 	}
 	if !valid {
-		writeError(w, http.StatusBadRequest, "status 参数应为 3 位 HTTP 状态码")
+		writeError(w, http.StatusBadRequest, "status 参数应为 3 位 HTTP 状态码或 bad / 4xx / 5xx")
 		return
 	}
 	if s.web == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"status": status, "total": 0, "paths": []weblog.PathCount{}})
+		writeJSON(w, http.StatusOK, map[string]any{"status": status, "total": 0, "covered": 0, "paths": []weblog.PathCount{}})
 		return
 	}
 	writeJSON(w, http.StatusOK, s.web.PathsByStatus(status, r.URL.Query().Get("range"), 10))
@@ -1114,7 +1136,8 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": msg})
 }
 
-// spaHandler 提供前端静态资源，未命中路径回退到 index.html
+// spaHandler 提供前端静态资源，未命中路径回退到 index.html。
+// 带内容哈希的 assets 长期缓存、入口文件每次回源；文本类资源按需 gzip。
 func spaHandler(dist fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(dist))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1123,11 +1146,91 @@ func spaHandler(dist fs.FS) http.Handler {
 			name = "index.html"
 		}
 		if _, err := fs.Stat(dist, name); err != nil {
+			name = "index.html"
 			r = r.Clone(r.Context())
 			r.URL.Path = "/"
 		}
+		switch {
+		case name == "index.html":
+			// 入口文件不带哈希，必须回源，升级后才能立刻生效
+			w.Header().Set("Cache-Control", "no-cache")
+		case strings.HasPrefix(name, "assets/"):
+			// Vite 产物文件名已带内容哈希，内容变了文件名也会变，可以永久缓存
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		default:
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+		}
+		if serveGzip(w, r, dist, name) {
+			return
+		}
 		fileServer.ServeHTTP(w, r)
 	})
+}
+
+// gzipExts 是需要压缩的文本类后缀（图片与动图本身已压缩，跳过）。
+var gzipExts = map[string]bool{
+	".html": true, ".js": true, ".css": true, ".svg": true,
+	".json": true, ".map": true, ".txt": true, ".webmanifest": true,
+}
+
+// gzipCache 缓存压缩结果：dist 是编译进二进制的只读文件，内容不会变，可以一直复用。
+var gzipCache sync.Map // name -> []byte
+
+// serveGzip 在客户端支持时直接写出压缩响应，返回 false 表示交回 FileServer。
+func serveGzip(w http.ResponseWriter, r *http.Request, dist fs.FS, name string) bool {
+	if !gzipExts[strings.ToLower(filepath.Ext(name))] {
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	w.Header().Add("Vary", "Accept-Encoding")
+	if r.Header.Get("Range") != "" || !acceptsGzip(r) {
+		return false
+	}
+	if cached, ok := gzipCache.Load(name); ok {
+		writeGzip(w, r, name, cached.([]byte))
+		return true
+	}
+	raw, err := fs.ReadFile(dist, name)
+	if err != nil {
+		return false
+	}
+	var zb bytes.Buffer
+	zw := gzip.NewWriter(&zb)
+	if _, err = zw.Write(raw); err != nil {
+		return false
+	}
+	if err = zw.Close(); err != nil {
+		return false
+	}
+	buf := zb.Bytes()
+	gzipCache.Store(name, buf)
+	writeGzip(w, r, name, buf)
+	return true
+}
+
+func writeGzip(w http.ResponseWriter, r *http.Request, name string, body []byte) {
+	ct := mime.TypeByExtension(filepath.Ext(name))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
+	}
+}
+
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		if strings.EqualFold(strings.TrimSpace(strings.SplitN(part, ";", 2)[0]), "gzip") {
+			return true
+		}
+	}
+	return false
 }
 
 func nowUnix() int64 {

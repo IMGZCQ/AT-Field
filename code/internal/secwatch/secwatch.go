@@ -30,6 +30,10 @@ type State struct {
 	FailedLogins    int       `json:"failedLogins"`    // 近 24h 失败登录次数
 	FailedIPs       int       `json:"failedIPs"`       // 去重来源 IP 数
 	FailedList      []FailIP  `json:"failedList"`      // 失败登录来源 Top（最多 10 个）
+	FailedKnown     bool      `json:"failedKnown"`     // 是否成功读取 lastb / journalctl（空结果也算成功）
+	FailedSource    string    `json:"failedSource"`    // 失败登录数据来源：lastb / journalctl
+	FailedErr       string    `json:"failedErr"`       // lastb / journalctl 均读取失败时的原因
+	LastFailedTS    int64     `json:"lastFailedTs"`    // 最近一次失败登录时间（不受统计窗口限制）
 	FirewallOn      bool      `json:"firewallOn"`      // 飞牛防火墙是否真正开启（以 fw.conf 的 enable 为准）
 	FirewallRules   int       `json:"firewallRules"`   // 防火墙规则条数（不含 Docker 自动规则）
 	FirewallKnown   bool      `json:"firewallKnown"`   // 是否成功读到飞牛防火墙配置
@@ -107,34 +111,53 @@ func (w *Watcher) State() State {
 	return w.state
 }
 
+// FailedInfo 按指定时间窗口重新统计失败登录，并返回数据源状态：
+// Known=false 表示 lastb 与 journalctl 都读不到（权限或未安装），
+// 与「读到了但确实没有记录」（Known=true、Count=0）区分开。
+func (w *Watcher) FailedInfo(win time.Duration) FailScan {
+	sc := scanFailedLogins(win)
+	if sc.IPs == nil {
+		sc.IPs = []FailIP{}
+	}
+	if sc.Known {
+		st := w.State()
+		if len(st.BannedIPs) > 0 {
+			banned := make(map[string]bool, len(st.BannedIPs))
+			for _, ip := range st.BannedIPs {
+				banned[ip] = true
+			}
+			for i := range sc.IPs {
+				sc.IPs[i].Banned = banned[sc.IPs[i].IP]
+			}
+		}
+	}
+	return sc
+}
+
 // FailedIn 按指定时间窗口重新统计失败登录，供网络页的时限选择对齐；
 // 只读采集，不写入审计日志，封禁状态沿用最近一次巡检结果。
+// 读取失败时返回 nil 明细，调用方可回退到最近一次巡检缓存。
 func (w *Watcher) FailedIn(win time.Duration) (int, []FailIP) {
-	count, ips, _ := scanFailedLogins(win)
-	if ips == nil {
+	sc := w.FailedInfo(win)
+	if !sc.Known {
 		return 0, nil
 	}
-	st := w.State()
-	if len(st.BannedIPs) > 0 {
-		banned := make(map[string]bool, len(st.BannedIPs))
-		for _, ip := range st.BannedIPs {
-			banned[ip] = true
-		}
-		for i := range ips {
-			ips[i].Banned = banned[ips[i].IP]
-		}
-	}
-	return count, ips
+	return sc.Count, sc.IPs
 }
 
 // Refresh 立即执行一次巡检，并把新事件写入审计日志
 func (w *Watcher) Refresh() State {
 	st := State{CheckedAt: time.Now().Unix()}
 
-	failed, ips, events := scanFailedLogins(24 * time.Hour)
-	st.FailedLogins, st.FailedIPs = failed, len(ips)
-	st.FailedList = ips
-	if failed > 0 || len(events) > 0 {
+	sc := scanFailedLogins(24 * time.Hour)
+	st.FailedLogins, st.FailedIPs = sc.Count, len(sc.IPs)
+	st.FailedList = sc.IPs
+	st.FailedKnown = sc.Known
+	st.FailedSource = sc.Source
+	st.FailedErr = sc.Err
+	st.LastFailedTS = sc.LastTS
+	events := sc.Events
+	if sc.Count > 0 || len(events) > 0 {
 		st.Real = true
 	}
 	if on, rules, known := scanFirewall(); known || on || rules > 0 {
@@ -227,15 +250,27 @@ func (w *Watcher) Refresh() State {
 	return st
 }
 
+// FailScan 一次失败登录采集的结果与数据源状态
+type FailScan struct {
+	Count  int
+	IPs    []FailIP
+	Events []Event
+	Source string // 数据来源：lastb / journalctl；为空表示两者都读不到
+	Known  bool   // 是否成功读取（读到了但为空也算 true）
+	Err    string // 读取失败原因
+	LastTS int64  // 最近一次失败登录时间（不受统计窗口限制）
+}
+
 // scanFailedLogins 采集指定时间窗口内的失败登录：优先 lastb，其次 journalctl。
 // win 为统计窗口（如 1h / 24h / 7*24h），返回失败总次数、按次数排序的来源 IP 明细（最多 10 个）与新产生的事件。
-func scanFailedLogins(win time.Duration) (int, []FailIP, []Event) {
+func scanFailedLogins(win time.Duration) FailScan {
 	if win < time.Minute {
 		win = 24 * time.Hour
 	}
 	agg := map[string]*FailIP{}
 	events := make([]Event, 0, 10)
 	count := 0
+	var lastTS int64
 
 	addHit := func(ip, user string, ts int64) {
 		if ip == "" {
@@ -266,19 +301,28 @@ func scanFailedLogins(win time.Duration) (int, []FailIP, []Event) {
 	if win >= 24*time.Hour {
 		lines = 1000
 	}
-	if out, ok := run(4*time.Second, "lastb", "-n", strconv.Itoa(lines), "--time-format", "iso"); ok && strings.TrimSpace(out) != "" {
+	// lastb 成功即为可用数据源：输出为空代表「确实没有记录」，不再把它当成
+	// 读取失败再回退到 journalctl（避免空结果被误显示为「读不到」）。
+	if out, ok := run(4*time.Second, "lastb", "-n", strconv.Itoa(lines), "--time-format", "iso"); ok {
 		for _, line := range strings.Split(out, "\n") {
 			f := strings.Fields(line)
 			if len(f) < 4 {
 				continue
 			}
 			ts, err := parseLogTime(f[3])
-			if err != nil || time.Since(ts) > win {
+			if err != nil {
+				continue
+			}
+			// 最近失败时间不受窗口限制，用于区分「窗口内无记录」与「从未失败过」
+			if u := ts.Unix(); u > lastTS {
+				lastTS = u
+			}
+			if time.Since(ts) > win {
 				continue
 			}
 			addHit(f[2], f[0], ts.Unix())
 		}
-		return count, topFailIPs(agg), events
+		return FailScan{Count: count, IPs: topFailIPs(agg), Events: events, Source: "lastb", Known: true, LastTS: lastTS}
 	}
 
 	// since 精度按窗口选择：短窗口用分钟，避免为 1 分钟窗口去拉一小时的日志
@@ -297,7 +341,7 @@ func scanFailedLogins(win time.Duration) (int, []FailIP, []Event) {
 	out, ok := run(5*time.Second, "journalctl", "-u", "ssh", "-u", "sshd", "-u", "sshd@*",
 		"--since", since, "-o", "short-iso", "-n", strconv.Itoa(nLines), "--no-pager")
 	if !ok {
-		return 0, nil, nil
+		return FailScan{Err: "lastb / journalctl 均不可用（可能缺少 root 权限或系统未安装）"}
 	}
 	for _, line := range strings.Split(out, "\n") {
 		var user, ip string
@@ -314,12 +358,15 @@ func scanFailedLogins(win time.Duration) (int, []FailIP, []Event) {
 				ts = v
 			}
 		}
+		if u := ts.Unix(); u > lastTS {
+			lastTS = u
+		}
 		if time.Since(ts) > win {
 			continue
 		}
 		addHit(ip, user, ts.Unix())
 	}
-	return count, topFailIPs(agg), events
+	return FailScan{Count: count, IPs: topFailIPs(agg), Events: events, Source: "journalctl", Known: true, LastTS: lastTS}
 }
 
 // topFailIPs 把聚合结果按失败次数降序排列，最多返回 10 条

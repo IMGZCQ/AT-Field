@@ -1,5 +1,5 @@
 // Package metrics 定时采样真实系统指标，计算健康指数并持久化到
-// data/samples.jsonl（保留 7 天），为趋势图提供真实历史数据。
+// data/samples.jsonl（保留 30 天），为趋势图提供真实历史数据。
 package metrics
 
 import (
@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"atforcefield/internal/config"
@@ -24,11 +25,20 @@ const Interval = 30 * time.Second
 // 只更新「当前值」，不落盘、不参与告警，因此可以远小于 Interval。
 const FastInterval = 2 * time.Second
 
-// Retain 采样数据保留时长
-const Retain = 7 * 24 * time.Hour
+// Retain 采样数据保留时长（与访问分析的 30 天对齐，便于看整月吞吐）
+const Retain = 30 * 24 * time.Hour
 
 // maxLines 磁盘行数超过该值时按内存中的有效数据重写文件
-const maxLines = 30000
+// 30 天 × 每 30 秒一条 = 86400 行，这里留出余量，避免正常数据被误判为重写
+const maxLines = 90000
+
+// 写盘缓冲：采样行只有一百多字节，逐条 write 属于频繁小写。
+// 攒到 writeBuf 或过了 flushEvery 才真正落盘，把多次小写并成一次；
+// 断电 / 强杀最多丢失 flushEvery 内的采样，趋势图上看不出来。
+const (
+	writeBuf   = 64 * 1024
+	flushEvery = 5 * time.Minute
+)
 
 // Sample 一个采样点
 type Sample struct {
@@ -50,16 +60,30 @@ type Point struct {
 	Percent int   `json:"percent"`
 }
 
+// netCache 某个（点数, 步长）组合下的查询结果；采样版本未变时直接复用，
+// 前端每 5 秒拉一次，30 秒才有一条新采样，命中率约六分之五。
+type netCache struct {
+	version int64
+	points  []NetPoint
+	traffic []TrafficPoint
+}
+
 // Collector 周期采样器
 type Collector struct {
 	sampler *system.Sampler
 	path    string
 	file    *os.File
+	w       *bufio.Writer // 写盘缓冲，按时间 / 容量批量落盘
 
 	mu      sync.RWMutex
 	samples []Sample
 	last    system.Metrics
 	lines   int
+	version int64     // 采样版本，每次落盘递增，供查询缓存判断失效
+	flushAt time.Time // 上次刷缓冲时间
+
+	cacheMu sync.Mutex
+	cache   map[[2]int]*netCache
 
 	// OnSample 每次采样落盘后被回调，用于阈值告警评估（由 main 注入，避免反向依赖）
 	onSample func(system.Metrics, int)
@@ -78,6 +102,7 @@ func Open(dir string) (*Collector, error) {
 		return nil, err
 	}
 	c := &Collector{sampler: system.NewSampler(), path: filepath.Join(dir, "samples.jsonl")}
+	c.cache = map[[2]int]*netCache{}
 	c.load()
 
 	f, err := os.OpenFile(c.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -85,6 +110,8 @@ func Open(dir string) (*Collector, error) {
 		return nil, err
 	}
 	c.file = f
+	c.w = bufio.NewWriterSize(f, writeBuf)
+	c.flushAt = time.Now()
 
 	// 立刻采一帧，保证首屏就有真实指标（CPU/吞吐需要上一帧，首次为 -1）
 	c.last = c.sampler.Sample()
@@ -126,10 +153,14 @@ func (c *Collector) liveTick() {
 	c.mu.Unlock()
 }
 
-// Close 关闭采样文件
+// Close 刷出缓冲并关闭采样文件
 func (c *Collector) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.w != nil {
+		_ = c.w.Flush()
+		c.w = nil
+	}
 	if c.file != nil {
 		_ = c.file.Close()
 		c.file = nil
@@ -181,6 +212,22 @@ func (c *Collector) record(m system.Metrics) {
 	}
 }
 
+// snapshotSince 拷贝 TS >= since 的采样点，并保证按时间升序返回。
+// samples 按采样时间依次追加，正常情况下天然有序，二分找到起点即可，
+// 不必每次查询都把整段历史复制一遍；只有检测到乱序（时钟回拨等异常）才兜底排序。
+func (c *Collector) snapshotSince(since int64) []Sample {
+	c.mu.RLock()
+	i := sort.Search(len(c.samples), func(k int) bool { return c.samples[k].TS >= since })
+	out := make([]Sample, len(c.samples)-i)
+	copy(out, c.samples[i:])
+	c.mu.RUnlock()
+
+	if !sort.SliceIsSorted(out, func(i, j int) bool { return out[i].TS < out[j].TS }) {
+		sort.Slice(out, func(i, j int) bool { return out[i].TS < out[j].TS })
+	}
+	return out
+}
+
 // History 按时间范围聚合真实采样：把窗口切成 n 个桶取平均，
 // 缺失的桶沿用上一个已知值（没有历史数据时返回 nil）。
 func (c *Collector) History(n int, stepSecs int) []Point {
@@ -190,18 +237,14 @@ func (c *Collector) History(n int, stepSecs int) []Point {
 	if stepSecs <= 0 {
 		stepSecs = 21600
 	}
-	c.mu.RLock()
-	samples := make([]Sample, len(c.samples))
-	copy(samples, c.samples)
-	c.mu.RUnlock()
-	if len(samples) == 0 {
-		return nil
-	}
-	sort.Slice(samples, func(i, j int) bool { return samples[i].TS < samples[j].TS })
-
 	now := time.Now().Unix()
 	step := int64(stepSecs)
 	start := now - int64(n-1)*step
+
+	samples := c.snapshotSince(start - step)
+	if len(samples) == 0 {
+		return nil
+	}
 
 	sums := make([]int, n)
 	counts := make([]int, n)
@@ -256,18 +299,17 @@ func (c *Collector) NetHistory(n int, stepSecs int) []NetPoint {
 	if stepSecs <= 0 {
 		stepSecs = 600
 	}
-	c.mu.RLock()
-	samples := make([]Sample, len(c.samples))
-	copy(samples, c.samples)
-	c.mu.RUnlock()
-	if len(samples) == 0 {
-		return nil
-	}
-	sort.Slice(samples, func(i, j int) bool { return samples[i].TS < samples[j].TS })
-
 	now := time.Now().Unix()
 	step := int64(stepSecs)
 	start := now - int64(n-1)*step
+	return netHistoryFrom(c.snapshotSince(start-step), n, step, start, now)
+}
+
+// netHistoryFrom 从已按时间升序的样本分桶求吞吐均值。
+func netHistoryFrom(samples []Sample, n int, step, start, now int64) []NetPoint {
+	if len(samples) == 0 {
+		return nil
+	}
 
 	rx := make([]int64, n)
 	tx := make([]int64, n)
@@ -324,18 +366,17 @@ func (c *Collector) NetTraffic(n int, stepSecs int) []TrafficPoint {
 	if stepSecs <= 0 {
 		stepSecs = 600
 	}
-	c.mu.RLock()
-	samples := make([]Sample, len(c.samples))
-	copy(samples, c.samples)
-	c.mu.RUnlock()
-	if len(samples) < 2 {
-		return nil
-	}
-	sort.Slice(samples, func(i, j int) bool { return samples[i].TS < samples[j].TS })
-
 	now := time.Now().Unix()
 	step := int64(stepSecs)
 	start := now - int64(n-1)*step
+	return netTrafficFrom(c.snapshotSince(start-step), n, step, start, now)
+}
+
+// netTrafficFrom 从已按时间升序的样本累计各桶流量。
+func netTrafficFrom(samples []Sample, n int, step, start, now int64) []TrafficPoint {
+	if len(samples) < 2 {
+		return nil
+	}
 
 	out := make([]TrafficPoint, n)
 	for i := range out {
@@ -363,6 +404,44 @@ func (c *Collector) NetTraffic(n int, stepSecs int) []TrafficPoint {
 		}
 	}
 	return out
+}
+
+// NetSeries 一次取出窗口内样本，同时算出吞吐趋势与流量用量。
+// /api/net 的两个图共用同一份历史，合并后只需复制、排序一次样本，
+// 30 天视图下可省掉一次约 7MB 的拷贝。
+func (c *Collector) NetSeries(n int, stepSecs int) ([]NetPoint, []TrafficPoint) {
+	if n < 2 {
+		n = 2
+	}
+	if stepSecs <= 0 {
+		stepSecs = 600
+	}
+
+	// 采样版本没变（30 秒内）就直接复用上次结果，省掉重复的拷贝与分桶
+	ver := atomic.LoadInt64(&c.version)
+	key := [2]int{n, stepSecs}
+	c.cacheMu.Lock()
+	if e := c.cache[key]; e != nil && e.version == ver {
+		points, traffic := e.points, e.traffic
+		c.cacheMu.Unlock()
+		return points, traffic
+	}
+	c.cacheMu.Unlock()
+
+	now := time.Now().Unix()
+	step := int64(stepSecs)
+	start := now - int64(n-1)*step
+	samples := c.snapshotSince(start - step)
+	points := netHistoryFrom(samples, n, step, start, now)
+	traffic := netTrafficFrom(samples, n, step, start, now)
+
+	c.cacheMu.Lock()
+	if c.cache == nil {
+		c.cache = map[[2]int]*netCache{}
+	}
+	c.cache[key] = &netCache{version: ver, points: points, traffic: traffic}
+	c.cacheMu.Unlock()
+	return points, traffic
 }
 
 // Count 返回当前的采样点数（用于“数据来源”展示）
@@ -410,18 +489,27 @@ func (c *Collector) appendLine(s Sample) {
 	if err != nil {
 		return
 	}
-	c.mu.Lock()
-	f := c.file
-	c.lines++
-	lines := c.lines
-	total := len(c.samples)
-	c.mu.Unlock()
+	raw = append(raw, '\n')
 
-	if f != nil {
-		if _, err := f.Write(append(raw, '\n')); err != nil {
+	c.mu.Lock()
+	if c.w != nil {
+		if _, err := c.w.Write(raw); err != nil {
+			c.mu.Unlock()
 			return
 		}
 	}
+	c.lines++
+	lines := c.lines
+	total := len(c.samples)
+	// 定时或定量刷一次缓冲：把多次小写并成一次落盘
+	if c.w != nil && (c.w.Buffered() >= writeBuf/2 || time.Since(c.flushAt) >= flushEvery) {
+		_ = c.w.Flush()
+		c.flushAt = time.Now()
+	}
+	c.mu.Unlock()
+
+	atomic.AddInt64(&c.version, 1)
+
 	if lines > maxLines && lines > total*2 {
 		c.rewrite()
 	}
@@ -453,11 +541,23 @@ func (c *Collector) rewrite() {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// 启动加载阶段（Open 还没打开追加句柄）只需替换文件，
+	// 新的写盘句柄由 Open 之后统一打开，避免这里多开一个再被覆盖。
+	if c.w == nil && c.file == nil {
+		c.lines = len(samples)
+		return
+	}
+	if c.w != nil {
+		_ = c.w.Flush()
+		c.w = nil
+	}
 	if c.file != nil {
 		_ = c.file.Close()
 	}
 	if nf, err := os.OpenFile(c.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
 		c.file = nf
+		c.w = bufio.NewWriterSize(nf, writeBuf)
+		c.flushAt = time.Now()
 	} else {
 		c.file = nil
 	}
@@ -470,9 +570,13 @@ func (c *Collector) trimLocked() {
 	for i < len(c.samples) && c.samples[i].TS < cutoff {
 		i++
 	}
-	if i > 0 {
-		c.samples = append([]Sample(nil), c.samples[i:]...)
+	if i == 0 {
+		return
 	}
+	// 就地搬移剩余样本、复用底层数组：30 天窗口下每次采样都会淘汰一条，
+	// 若照旧新建切片，等于每 30 秒重新分配约 7MB，白白给 GC 加压。
+	n := copy(c.samples, c.samples[i:])
+	c.samples = c.samples[:n]
 }
 
 func memPct(m system.Metrics) int {
