@@ -136,6 +136,16 @@ type querySource struct {
 	fn   func(string) (sourceData, bool)
 }
 
+// IsPrivate 本地判定是否内网 / 回环 / 保留地址，不会发出网络请求。
+func IsPrivate(raw string) bool {
+	ip := strings.TrimSpace(raw)
+	if i := strings.Index(ip, "%"); i > 0 {
+		ip = ip[:i]
+	}
+	parsed := net.ParseIP(ip)
+	return parsed != nil && classify(parsed) != ""
+}
+
 // query 并发查询多个数据源并合并
 func (r *Resolver) query(ip string) Info {
 	srcs := []querySource{

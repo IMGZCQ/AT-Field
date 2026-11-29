@@ -396,6 +396,27 @@ const geoLabelText = (i = {}, withNote = true) => {
   return `${base}${op}${note}`
 }
 
+// 内网 / 保留地址判定：只做本地字符串判断，不发出任何网络请求。
+// 覆盖 IPv4 私网 / 回环 / 链路本地 / CGNAT / 组播，以及 IPv6 回环 / ULA / 链路本地。
+const isReservedIp = (raw) => {
+  let ip = String(raw || '').trim().toLowerCase()
+  if (ip.startsWith('[')) ip = ip.slice(1)
+  if (ip.endsWith(']')) ip = ip.slice(0, -1)
+  const zone = ip.indexOf('%')
+  if (zone > 0) ip = ip.slice(0, zone)
+  if (!ip) return false
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7)
+  if (ip.includes(':')) {
+    return ip === '::' || ip === '::1' || /^fe[89ab]/.test(ip) || /^f[cd]/.test(ip) || /^ff/.test(ip)
+  }
+  const p = ip.split('.').map(Number)
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  const [a, b] = p
+  return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || a >= 224
+}
+
 /* ---------- 双线网络速率图 ---------- */
 const NetChart = React.memo(function NetChart({ points, range = '1d', height = 210 }) {
   if (!points || points.length < 2) return <div className="chart-empty">暂无数据</div>
@@ -1222,6 +1243,7 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
               {ips.length === 0 ? (
                 <div className="empty">该时段暂无访问记录</div>
               ) : (
+                <>
                 <div className="web-table">
                   <div className="web-ip-grid web-ip-head">
                     <span>来源 IP</span><span>请求</span><span>占比</span><span>归属地</span>
@@ -1266,6 +1288,7 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
                     )
                   })}
                 </div>
+                </>
               )}
             </div>
 
@@ -1313,7 +1336,9 @@ function WebAccess({ data, err, range, bannedSet, banStatus, banBtn, scanIps = [
                             {pathSrc.err && <div className="src-hint">来源 IP 加载失败：{pathSrc.err}</div>}
                             {pathSrc.data && (
                               (pathSrc.data.ips || []).length === 0 ? (
-                                <div className="src-hint">该时段没有记录到来源 IP（路径-来源关联只保留最近 {pathSrc.data.retentionDays || 7} 天）</div>
+                                <div className="src-hint">
+                                  {`该时段没有记录到来源 IP（路径-来源关联只保留最近 ${pathSrc.data.retentionDays || 7} 天）`}
+                                </div>
                               ) : (
                                 <>
                                   <div className="src-grid src-head"><span>来源 IP</span><span>请求</span><span>归属地</span></div>
@@ -1598,6 +1623,10 @@ function Network({ data }) {
   const ports = net?.listenPorts || []
   const running = net?.runningServices || []
   const failed = net?.failedIPs || []
+  // 「显示内网 / 保留地址」关闭时连接与失败登录列表直接按公网过滤，不显示任何隐藏计数
+  const hidePrivate = data?.config?.showPrivate === false
+  const connsView = hidePrivate ? conns.filter((c) => !isReservedIp(ipOf(c.remote))) : conns
+  const failedView = hidePrivate ? failed.filter((f) => !isReservedIp(f.ip)) : failed
   const banned = net?.bannedIPs || []
   const bans = net?.bans || []
   const banMap = new Map(bans.map((b) => [b.ip, b]))
@@ -1621,7 +1650,7 @@ function Network({ data }) {
     return `已封禁（${name}${remain ? `，剩余 ${remain}` : ''}）`
   }
   // 内网地址封禁会导致局域网设备失联，先二次确认
-  const isPrivateIp = (ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip || '')
+  const isPrivateIp = (ip) => isReservedIp(ip)
 
   // 批量封禁疑似扫描 IP：过滤已封禁与内网 / 回环，逐条提交并汇总结果
   const scanIps = (webData?.scans || [])
@@ -1772,10 +1801,11 @@ function Network({ data }) {
       setConnKilling('')
     }
   }
+  const connListRows = hidePrivate ? connList.filter((c) => !isReservedIp(ipOf(c.remote))) : connList
   const connKw = connFilter.trim().toLowerCase()
   const connRows = connKw
-    ? connList.filter((c) => `${c.local} ${c.remote} ${c.process || ''} ${c.pid || ''}`.toLowerCase().includes(connKw))
-    : connList
+    ? connListRows.filter((c) => `${c.local} ${c.remote} ${c.process || ''} ${c.pid || ''}`.toLowerCase().includes(connKw))
+    : connListRows
   const fmtBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`)
 
   return (
@@ -1834,9 +1864,11 @@ function Network({ data }) {
       <section className="panel">
         <div className="panel-head">
           <div className="panel-title"><Icon name="info" size={16} /> 可疑 IP 分析</div>
-          <div className="panel-sub">巡检时间：{net?.checkedAt ? fmtTime(net.checkedAt) : '—'}</div>
+          <div className="panel-sub">
+            巡检时间：{net?.checkedAt ? fmtTime(net.checkedAt) : '—'}
+          </div>
         </div>
-        {failed.length === 0 ? (
+        {failedView.length === 0 ? (
           <div className="empty">
             {!net
               ? '正在读取失败登录记录…'
@@ -1849,7 +1881,7 @@ function Network({ data }) {
             <div className="ip-grid ip-head">
               <span>来源 IP</span><span>失败次数</span><span>最近尝试</span><span>账号</span><span>归属地</span>
             </div>
-            {failed.map((f) => {
+            {failedView.map((f) => {
               const key = `i:${f.ip}`
               return (
                 <div className={`ip-entry ${open === key ? 'open' : ''}`} key={f.ip}>
@@ -1902,10 +1934,12 @@ function Network({ data }) {
         <div className="panel">
           <div className="panel-head">
             <div className="panel-title"><Icon name="list" size={16} /> 连接 Top 来源</div>
-            <div className="panel-sub">点击任意行查看明细</div>
+            <div className="panel-sub">
+              点击任意行查看明细
+            </div>
           </div>
-          {conns.length === 0 && <div className="empty">暂无已建立的连接</div>}
-          {conns.map((c) => {
+          {connsView.length === 0 && <div className="empty">暂无已建立的连接</div>}
+          {connsView.map((c) => {
             const ip = ipOf(c.remote)
             const d = detailOf(c.remote)
             const key = `c:${c.remote}`
@@ -2042,7 +2076,7 @@ function Network({ data }) {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="pay-dialog-head">
-              <strong>活动连接 · {connList.length} 条</strong>
+              <strong>活动连接 · {connListRows.length} 条</strong>
               <span className="conn-head-btns">
                 <button type="button" className="btn btn-mini" disabled={connLoading} onClick={() => setConnTick((x) => x + 1)}>
                   {connLoading ? '刷新中…' : '刷新'}
@@ -2057,7 +2091,7 @@ function Network({ data }) {
                 value={connFilter}
                 onChange={(e) => setConnFilter(e.target.value)}
               />
-              <span className="conn-count">{connLoading ? '读取中…' : `${connRows.length} / ${connList.length} 条`}</span>
+              <span className="conn-count">{connLoading ? '读取中…' : `${connRows.length} / ${connListRows.length} 条`}</span>
             </div>
             {connMsg && <div className="conn-msg">{connMsg}</div>}
             <div className="conn-body">
@@ -2065,7 +2099,11 @@ function Network({ data }) {
                 <span>本机地址</span><span>远端地址</span><span>进程</span><span className="conn-q">队列</span><span>操作</span>
               </div>
               {connRows.length === 0 ? (
-                <div className="empty">{connList.length === 0 ? '没有已建立的连接（进程信息需 root 权限）' : '没有匹配的连接'}</div>
+                <div className="empty">
+                  {connListRows.length === 0
+                    ? '没有已建立的连接（进程信息需 root 权限）'
+                    : '没有匹配的连接'}
+                </div>
               ) : (
                 connRows.map((c) => {
                   const key = `${c.local}|${c.remote}|${c.pid}`
@@ -2425,14 +2463,28 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
     }
     setTimeout(() => setTestMsg(''), 6000)
   }
-  const toggle = (key) => {
-    const next = { ...cfg, [key]: !cfg[key] }
+  // 开关类设置：点一下立即写入配置，不需要再按「保存设置」
+  const applyNow = async (next) => {
     setCfg(next)
     setSaved(false)
-    setDirty(true)
+    try {
+      const res = await onSave(next)
+      if (res && res.alert) setCfg((prev) => ({ ...(prev || next), ...res }))
+      setDirty(false)
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2000)
+    } catch (err) {
+      setDirty(true)
+      setTestMsg('保存失败：' + err.message)
+      setTimeout(() => setTestMsg(''), 6000)
+    }
   }
+  const toggle = (key) => applyNow({ ...cfg, [key]: !cfg[key] })
+  // 告警设置里的开关同理；文本框 / 数字框仍走 setAlert + 「保存设置」
+  const toggleAlert = (patch) => applyNow({ ...cfg, alert: { ...alert, ...patch } })
   // 扫描防护：默认关闭，服务端会校验阈值（10~10000）与封禁时长白名单
   const scanBan = cfg.scanBan || { enabled: false, threshold: 10, duration: '24h' }
+  const toggleScanBan = (patch) => applyNow({ ...cfg, scanBan: { ...scanBan, ...patch } })
   const setScanBan = (patch) => {
     setCfg({ ...cfg, scanBan: { ...scanBan, ...patch } })
     setSaved(false)
@@ -2519,10 +2571,11 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
     // 兼容 0.1.52 及更早导出的裸配置（当时没有 meta 包装）
     const next = raw.config && typeof raw.config === 'object' ? raw.config : raw
     const flagKeys = ['atDefense', 'invadeScan', 'dataSeal']
-    if (!flagKeys.some((k) => k in next) && !('alert' in next)) return fail('文件里找不到可识别的配置项')
+    if (!flagKeys.some((k) => k in next) && !('alert' in next) && !('showPrivate' in next)) return fail('文件里找不到可识别的配置项')
     for (const k of flagKeys) {
       if (k in next && typeof next[k] !== 'boolean') return fail(`${k} 应为 true / false`)
     }
+    if ('showPrivate' in next && typeof next.showPrivate !== 'boolean') return fail('showPrivate 应为 true / false')
     const al = next.alert
     if (al !== undefined && al !== null) {
       if (typeof al !== 'object' || Array.isArray(al)) return fail('alert 字段格式不对')
@@ -2571,7 +2624,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
       <div className="page-head">
         <div>
           <h2>设置</h2>
-          <div className="page-sub">防护开关、告警阈值与推送渠道，修改后需点击「保存设置」生效</div>
+          <div className="page-sub">开关类设置点一下即时保存；告警阈值与推送渠道填写后点「保存设置」生效</div>
         </div>
         {dirty && <span className="dirty-badge">有未保存的修改</span>}
       </div>
@@ -2614,6 +2667,25 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
       </section>
       <section className="panel">
         <div className="panel-head">
+          <div className="panel-title"><Icon name="chart" size={16} /> 数据展示</div>
+          <div className="panel-sub">只影响界面呈现，采集口径不变</div>
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="setting-title">显示内网 / 保留地址</div>
+            <div className="setting-desc">
+              {cfg.showPrivate !== false
+                ? '已开启：来源 IP Top、路径来源、连接与 SSH 失败登录、可疑 IP 明细照常显示内网 / 回环 / 保留地址，访问总量与趋势也包含这些请求'
+                : '已关闭：内网 / 回环 / 保留地址的请求完全不计入界面，访问总量、趋势、状态码、路径 Top 与各明细都像这些请求从未发生过一样'}
+            </div>
+          </div>
+          <button className={`switch ${cfg.showPrivate !== false ? 'switch-on' : ''}`} onClick={() => toggle('showPrivate')}>
+            <span className="switch-knob" />
+          </button>
+        </div>
+      </section>
+      <section className="panel">
+        <div className="panel-head">
           <div className="panel-title"><Icon name="net" size={16} /> 扫描防护</div>
           <div className="panel-sub">异常请求过多的来源 IP 自动封禁</div>
         </div>
@@ -2626,7 +2698,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
                 : '已关闭：仅在「访问分析」里标记疑似扫描 IP，需手动封禁'}
             </div>
           </div>
-          <button className={`switch ${scanBan.enabled ? 'switch-on' : ''}`} onClick={() => setScanBan({ enabled: !scanBan.enabled })}>
+          <button className={`switch ${scanBan.enabled ? 'switch-on' : ''}`} onClick={() => toggleScanBan({ enabled: !scanBan.enabled })}>
             <span className="switch-knob" />
           </button>
         </div>
@@ -2683,7 +2755,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
                 : '已关闭：不检查阈值，也不写入防护日志、不发送任何消息'}
             </div>
           </div>
-          <button className={`switch ${alert.monitor ? 'switch-on' : ''}`} onClick={() => setAlert({ monitor: !alert.monitor })}>
+          <button className={`switch ${alert.monitor ? 'switch-on' : ''}`} onClick={() => toggleAlert({ monitor: !alert.monitor })}>
             <span className="switch-knob" />
           </button>
         </div>
@@ -2701,7 +2773,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
           <button
             className={`switch ${alert.push && alert.monitor ? 'switch-on' : ''}`}
             title={alert.monitor ? '' : '请先开启「监控与告警」'}
-            onClick={() => setAlert({ push: !alert.push })}
+            onClick={() => toggleAlert({ push: !alert.push })}
           >
             <span className="switch-knob" />
           </button>
@@ -2886,7 +2958,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
                     type="checkbox"
                     className="thr-check"
                     checked={on}
-                    onChange={() => setAlert({ [watch]: !on })}
+                    onChange={() => toggleAlert({ [watch]: !on })}
                   />
                   <span>{label}</span>
                 </label>
@@ -2923,7 +2995,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
           <button
             className={`switch ${alert.watchAutoBan && alert.monitor ? 'switch-on' : ''}`}
             title={alert.monitor ? '' : '请先开启「监控与告警」'}
-            onClick={() => setAlert({ watchAutoBan: !alert.watchAutoBan })}
+            onClick={() => toggleAlert({ watchAutoBan: !alert.watchAutoBan })}
           >
             <span className="switch-knob" />
           </button>
@@ -2954,7 +3026,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
             <button
               className={`switch ${alert.watchLoginFail && alert.monitor ? 'switch-on' : ''}`}
               title={alert.monitor ? '' : '请先开启「监控与告警」'}
-              onClick={() => setAlert({ watchLoginFail: !alert.watchLoginFail })}
+              onClick={() => toggleAlert({ watchLoginFail: !alert.watchLoginFail })}
             >
               <span className="switch-knob" />
             </button>
@@ -2986,7 +3058,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
             <button
               className={`switch ${alert.watchBadAccess && alert.monitor ? 'switch-on' : ''}`}
               title={alert.monitor ? '' : '请先开启「监控与告警」'}
-              onClick={() => setAlert({ watchBadAccess: !alert.watchBadAccess })}
+              onClick={() => toggleAlert({ watchBadAccess: !alert.watchBadAccess })}
             >
               <span className="switch-knob" />
             </button>
@@ -3007,7 +3079,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
           端口与加密方式需对应（465 / SSL、587 / STARTTLS、25 / 无加密）；QQ、163 等邮箱的「密码」要填邮箱后台生成的 SMTP 授权码，不是登录密码；留空发件人则用 SMTP 账号，多个收件人用英文逗号分隔。
           指标进入告警时推送一条通知，回落到阈值以下会再推一条「已恢复」，其中磁盘/内存/温度严重超限会标记为严重级别。
           安全事件部分默认关闭：开启「自动封禁 IP 通知」后，扫描防护每轮封禁会汇总推送一条；开启「SSH 异常登录提醒」或「异常访问突增提醒」后，后台每 30 秒按最近 1 分钟窗口检查一次，达到设定次数即推送，同类事件 30 分钟内只推一次。
-          <b> 以上阈值与 Webhook 都要点「保存设置」才会写入配置并生效。</b>
+          <b> 以上阈值与 Webhook 填写后需点「保存设置」才会写入配置；页面里的开关点一下即自动保存。</b>
         </p>
       </section>
       <section className="panel">

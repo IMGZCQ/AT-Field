@@ -7,6 +7,7 @@
 package weblog
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"net"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"atforcefield/internal/geo"
 )
 
 const (
@@ -45,6 +48,9 @@ const (
 	maxRecentBadPerIP = 600
 	// scanBadMin 判定「疑似扫描」的最少异常请求数
 	scanBadMin = 20
+	// bucketVersion 聚合文件格式版本：2 起单独记录内网 / 保留地址子集，
+	// 关闭「显示内网 / 保留地址」时可用主计数减去该子集，旧版文件没有这个能力
+	bucketVersion = 2
 )
 
 var logCandidates = []string{
@@ -68,6 +74,7 @@ var reQuoted = regexp.MustCompile(`"([^"]*)"`)
 
 // hourBucket 一个小时的聚合结果，落盘为单独 JSON 文件。
 type hourBucket struct {
+	V        int            `json:"v,omitempty"`     // 聚合格式版本，见 bucketVersion
 	Hour     int64          `json:"hour"`            // 该小时起点（Unix 秒）
 	Total    int            `json:"total"`           // 请求总数
 	Slots    [6]int         `json:"slots"`           // 每 10 分钟一个计数，用于 1 小时趋势
@@ -78,26 +85,43 @@ type hourBucket struct {
 	Statuses map[string]int `json:"statuses"`        // HTTP 状态码分布
 	// PathStatus 路径 → 状态码 → 次数，用于按状态码筛选路径 Top（落盘时只保留 Paths 内的路径）
 	PathStatus map[string]map[string]int `json:"pathStatus,omitempty"`
+
+	// 内网 / 保留地址子集（V>=bucketVersion 才有）。主计数始终完整统计，
+	// 关闭「显示内网 / 保留地址」时用主计数减去这部分，使界面看起来就像这些请求从未发生过。
+	PTotal      int                       `json:"pTotal,omitempty"`
+	PSlots      [6]int                    `json:"pSlots,omitempty"`
+	PBad        [6]int                    `json:"pBad,omitempty"`
+	PPaths      map[string]int            `json:"pPaths,omitempty"`
+	PStatuses   map[string]int            `json:"pStatuses,omitempty"`
+	PPathStatus map[string]map[string]int `json:"pPathStatus,omitempty"`
 }
 
 func newBucket(hour int64) *hourBucket {
 	return &hourBucket{
-		Hour:       hour,
-		IPs:        map[string]int{},
-		IPBad:      map[string]int{},
-		Paths:      map[string]int{},
-		Statuses:   map[string]int{},
-		PathStatus: map[string]map[string]int{},
+		V:           bucketVersion,
+		Hour:        hour,
+		IPs:         map[string]int{},
+		IPBad:       map[string]int{},
+		Paths:       map[string]int{},
+		Statuses:    map[string]int{},
+		PathStatus:  map[string]map[string]int{},
+		PPaths:      map[string]int{},
+		PStatuses:   map[string]int{},
+		PPathStatus: map[string]map[string]int{},
 	}
 }
 
 func (b *hourBucket) clone() *hourBucket {
-	c := &hourBucket{Hour: b.Hour, Total: b.Total, Slots: b.Slots, Bad: b.Bad,
-		IPs:        make(map[string]int, len(b.IPs)),
-		IPBad:      make(map[string]int, len(b.IPBad)),
-		Paths:      make(map[string]int, len(b.Paths)),
-		Statuses:   make(map[string]int, len(b.Statuses)),
-		PathStatus: make(map[string]map[string]int, len(b.PathStatus)),
+	c := &hourBucket{V: b.V, Hour: b.Hour, Total: b.Total, Slots: b.Slots, Bad: b.Bad, PTotal: b.PTotal,
+		PSlots: b.PSlots, PBad: b.PBad,
+		IPs:         make(map[string]int, len(b.IPs)),
+		IPBad:       make(map[string]int, len(b.IPBad)),
+		Paths:       make(map[string]int, len(b.Paths)),
+		Statuses:    make(map[string]int, len(b.Statuses)),
+		PathStatus:  make(map[string]map[string]int, len(b.PathStatus)),
+		PPaths:      make(map[string]int, len(b.PPaths)),
+		PStatuses:   make(map[string]int, len(b.PStatuses)),
+		PPathStatus: make(map[string]map[string]int, len(b.PPathStatus)),
 	}
 	for k, v := range b.IPs {
 		c.IPs[k] = v
@@ -118,7 +142,127 @@ func (b *hourBucket) clone() *hourBucket {
 		}
 		c.PathStatus[p] = cm
 	}
+	for k, v := range b.PPaths {
+		c.PPaths[k] = v
+	}
+	for k, v := range b.PStatuses {
+		c.PStatuses[k] = v
+	}
+	for p, m := range b.PPathStatus {
+		cm := make(map[string]int, len(m))
+		for k, v := range m {
+			cm[k] = v
+		}
+		c.PPathStatus[p] = cm
+	}
 	return c
+}
+
+// visible 该小时的聚合是否参与统计。旧版文件没有内网子集，
+// 关闭「显示内网 / 保留地址」时无法扣除，只能整小时跳过，保证界面上看不到内网数据。
+func (b *hourBucket) visible(showPrivate bool) bool {
+	return showPrivate || b.V >= bucketVersion
+}
+
+// total 返回该小时的请求数；showPrivate 为 false 时扣除内网子集
+func (b *hourBucket) total(showPrivate bool) int {
+	if showPrivate {
+		return b.Total
+	}
+	return b.Total - b.PTotal
+}
+
+// bad 返回该小时 4xx / 5xx 请求数（由状态码分布推导）；showPrivate 为 false 时扣除内网子集
+func (b *hourBucket) bad(showPrivate bool) int {
+	n := 0
+	for code, v := range b.Statuses {
+		if !showPrivate {
+			v -= b.PStatuses[code]
+		}
+		if v > 0 && isBadCode(code) {
+			n += v
+		}
+	}
+	return n
+}
+
+// slots 返回某 10 分钟槽的请求数与异常数；showPrivate 为 false 时扣除内网子集
+func (b *hourBucket) slots(i int, showPrivate bool) (int, int) {
+	cnt, bad := b.Slots[i], b.Bad[i]
+	if !showPrivate {
+		cnt -= b.PSlots[i]
+		bad -= b.PBad[i]
+		if cnt < 0 {
+			cnt = 0
+		}
+		if bad < 0 {
+			bad = 0
+		}
+	}
+	return cnt, bad
+}
+
+// addPrivate 累加内网 / 保留地址子集（与主计数同步）
+func (b *hourBucket) addPrivate(path, code string, slot int) {
+	b.PTotal++
+	b.PSlots[slot]++
+	if b.PPaths == nil {
+		b.PPaths = map[string]int{}
+	}
+	if b.PStatuses == nil {
+		b.PStatuses = map[string]int{}
+	}
+	if b.PPathStatus == nil {
+		b.PPathStatus = map[string]map[string]int{}
+	}
+	b.PPaths[path]++
+	b.PStatuses[code]++
+	m := b.PPathStatus[path]
+	if m == nil {
+		m = map[string]int{}
+		b.PPathStatus[path] = m
+	}
+	m[code]++
+	if isBadCode(code) {
+		b.PBad[slot]++
+	}
+}
+
+// trimPrivate 让内网子集跟随路径裁剪，与主计数一一对应：
+// 主计数里出现的路径，其私有次数要么来自 PPaths，要么由 PPathStatus 累加补齐；
+// 主计数里已不存在的路径 / 状态码，私有明细一并删除。
+func (b *hourBucket) trimPrivate() {
+	if b.PPaths == nil {
+		b.PPaths = map[string]int{}
+	}
+	for p, m := range b.PPathStatus {
+		if _, ok := b.PPaths[p]; ok {
+			continue
+		}
+		n := 0
+		for _, v := range m {
+			n += v
+		}
+		if n > 0 {
+			b.PPaths[p] = n
+		}
+	}
+	for p := range b.PPaths {
+		if _, ok := b.Paths[p]; !ok {
+			delete(b.PPaths, p)
+		}
+	}
+	for p, m := range b.PPathStatus {
+		pm := b.PathStatus[p]
+		for code := range m {
+			if pm[code] <= 0 {
+				delete(m, code)
+			}
+		}
+		if len(m) == 0 {
+			delete(b.PPathStatus, p)
+		}
+	}
 }
 
 // Point 趋势图上的一个点
@@ -253,6 +397,22 @@ func Open(dataDir, basePath string) (*Collector, error) {
 			c.inode = fileID(st)
 		}
 	}
+	// 升级后首次启动：用仍可读的日志重建它覆盖的小时，补上内网 / 公网拆分
+	c.backfillOnce()
+	// 回填期间可能有新行追加，重新对齐到文件末尾，避免重复计入
+	if c.logPath != "" {
+		if st, err := os.Stat(c.logPath); err == nil {
+			c.mu.Lock()
+			c.offset = st.Size()
+			c.inode = fileID(st)
+			c.mu.Unlock()
+		}
+	}
+	if c.bucket.V < bucketVersion {
+		// 旧版聚合文件没有内网子集，本小时的已有计数无法拆分。
+		// 直接重新开始，保证开关关闭时看到的数字全部来自可拆分的小时（旧文件仍保留，开回后可见）。
+		c.bucket = newBucket(c.hour)
+	}
 	c.prune()
 	return c, nil
 }
@@ -379,7 +539,9 @@ func (c *Collector) consume(chunk string) {
 	c.dirty = true
 }
 
-func (c *Collector) addLineLocked(line string) {
+// parseLine 解析一行 nginx 日志，返回访问时间、来源 IP、请求路径与状态码。
+// 不满足统计条件（非访问日志、超过保留期、本应用自身接口等）时 ok 为 false。
+func (c *Collector) parseLine(line string) (ts time.Time, ip, path, code string, ok bool) {
 	line = strings.TrimRight(line, "\r")
 	if line == "" {
 		return
@@ -404,7 +566,7 @@ func (c *Collector) addLineLocked(line string) {
 	default:
 		return
 	}
-	path := fields[1]
+	path = fields[1]
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
@@ -417,8 +579,43 @@ func (c *Collector) addLineLocked(line string) {
 	if c.isSelf(path) {
 		return
 	}
-	ip := clientIP(m[1], line, m[3])
+	ip = clientIP(m[1], line, m[3])
 	if ip == "" {
+		return
+	}
+	return ts, ip, path, m[4], true
+}
+
+// addToBucket 把一条访问记录计入小时聚合（内网 / 保留地址同时记入子集）
+func addToBucket(b *hourBucket, ts time.Time, ip, path, code string) {
+	slot := ts.Minute() / 10
+	b.Total++
+	b.Slots[slot]++
+	b.IPs[ip]++
+	b.Paths[path]++
+	b.Statuses[code]++
+	if b.PathStatus == nil {
+		b.PathStatus = map[string]map[string]int{}
+	}
+	ps := b.PathStatus[path]
+	if ps == nil {
+		ps = map[string]int{}
+		b.PathStatus[path] = ps
+	}
+	ps[code]++
+	// 内网 / 保留地址同时记入子集：主计数照旧完整，展示时可精确扣除
+	if geo.IsPrivate(ip) {
+		b.addPrivate(path, code, slot)
+	}
+	if isBadCode(code) {
+		b.Bad[slot]++
+		b.IPBad[ip]++
+	}
+}
+
+func (c *Collector) addLineLocked(line string) {
+	ts, ip, path, code, ok := c.parseLine(line)
+	if !ok {
 		return
 	}
 	hour := ts.Truncate(time.Hour).Unix()
@@ -429,68 +626,59 @@ func (c *Collector) addLineLocked(line string) {
 		c.pathIPs = c.loadPathHour(hour)
 		c.prune()
 	}
-	b := c.bucket
-	b.Total++
-	b.Slots[ts.Minute()/10]++
-	b.IPs[ip]++
-	b.Paths[path]++
+	addToBucket(c.bucket, ts, ip, path, code)
 	c.addPathIPLocked(path, ip)
-	b.Statuses[m[4]]++
-	if b.PathStatus == nil {
-		b.PathStatus = map[string]map[string]int{}
-	}
-	ps := b.PathStatus[path]
-	if ps == nil {
-		ps = map[string]int{}
-		b.PathStatus[path] = ps
-	}
-	ps[m[4]]++
-	if isBadCode(m[4]) {
-		b.Bad[ts.Minute()/10]++
-		b.IPBad[ip]++
+	if isBadCode(code) {
 		c.noteBadLocked(ip, ts.Unix())
 	}
 	c.lastEvt = ts.Unix()
 }
 
-// addPathIPLocked 记录「路径 → 来源 IP」关联。为防被扫时无限膨胀，
+// addPathIP 记录「路径 → 来源 IP」关联。为防被扫时无限膨胀，
 // 路径数与每条路径的 IP 数都有上限，超出时保留访问量最高的部分。
+func addPathIP(m map[string]map[string]int, path, ip string) {
+	if m == nil {
+		return
+	}
+	pm := m[path]
+	if pm == nil {
+		if len(m) >= maxPathsPerHour {
+			return
+		}
+		pm = map[string]int{}
+		m[path] = pm
+	}
+	pm[ip]++
+	if len(pm) > maxIPsPerPath*2 {
+		m[path] = topN(pm, maxIPsPerPath)
+	}
+}
+
 func (c *Collector) addPathIPLocked(path, ip string) {
 	if c.pathIPs == nil {
 		c.pathIPs = map[string]map[string]int{}
 	}
-	m := c.pathIPs[path]
-	if m == nil {
-		if len(c.pathIPs) >= maxPathsPerHour {
-			return
-		}
-		m = map[string]int{}
-		c.pathIPs[path] = m
-	}
-	m[ip]++
-	if len(m) > maxIPsPerPath*2 {
-		c.pathIPs[path] = topN(m, maxIPsPerPath)
-	}
+	addPathIP(c.pathIPs, path, ip)
 }
 
 func (c *Collector) pathIPFile(hour int64) string {
 	return filepath.Join(c.dir, "p-"+time.Unix(hour, 0).Format("20060102-15")+".json")
 }
 
-// savePathIPsLocked 把当前小时的路径-来源 IP 关联写入磁盘
-func (c *Collector) savePathIPsLocked() {
-	if len(c.pathIPs) == 0 {
+// writePathHour 把某小时的路径-来源 IP 关联写入磁盘
+func (c *Collector) writePathHour(hour int64, m map[string]map[string]int) {
+	if len(m) == 0 {
 		return
 	}
-	pruned := make(map[string]map[string]int, len(c.pathIPs))
-	for p, m := range c.pathIPs {
-		pruned[p] = topN(m, maxIPsPerPath)
+	pruned := make(map[string]map[string]int, len(m))
+	for p, ips := range m {
+		pruned[p] = topN(ips, maxIPsPerPath)
 	}
-	raw, err := json.Marshal(pathHour{Hour: c.hour, IPs: pruned})
+	raw, err := json.Marshal(pathHour{Hour: hour, IPs: pruned})
 	if err != nil {
 		return
 	}
-	p := c.pathIPFile(c.hour)
+	p := c.pathIPFile(hour)
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
 		return
@@ -498,6 +686,11 @@ func (c *Collector) savePathIPsLocked() {
 	if err := os.Rename(tmp, p); err != nil {
 		_ = os.Remove(tmp)
 	}
+}
+
+// savePathIPsLocked 把当前小时的路径-来源 IP 关联写入磁盘
+func (c *Collector) savePathIPsLocked() {
+	c.writePathHour(c.hour, c.pathIPs)
 }
 
 func (c *Collector) loadPathHour(hour int64) map[string]map[string]int {
@@ -637,20 +830,17 @@ func (c *Collector) flush(force bool) {
 	c.saveLocked()
 }
 
-// saveLocked 把当前小时聚合写入磁盘（先写临时文件再改名，避免读到半截 JSON）
-func (c *Collector) saveLocked() {
-	if c.bucket == nil || !c.dirty {
-		return
-	}
-	c.bucket.IPs = topN(c.bucket.IPs, maxIPsPerHour)
-	c.bucket.IPBad = topN(c.bucket.IPBad, maxIPsPerHour)
-	c.bucket.Paths = topN(c.bucket.Paths, maxPathsPerHour)
+// trim 按上限裁剪：IP / 路径取 Top，路径-状态明细跟随路径，异常路径额外保留一批。
+func (b *hourBucket) trim() {
+	b.IPs = topN(b.IPs, maxIPsPerHour)
+	b.IPBad = topN(b.IPBad, maxIPsPerHour)
+	b.Paths = topN(b.Paths, maxPathsPerHour)
 	// 按状态码筛选用的明细跟随 Paths 裁剪；但异常状态路径（4xx / 5xx）即使总访问量
 	// 未进 Top 200 也额外保留一批，否则会出现「有异常次数却没有路径明细」。
-	if len(c.bucket.PathStatus) > 0 {
-		ps := make(map[string]map[string]int, len(c.bucket.Paths)+maxBadPathsPerHour)
-		for p, m := range c.bucket.PathStatus {
-			if _, ok := c.bucket.Paths[p]; ok && len(m) > 0 {
+	if len(b.PathStatus) > 0 {
+		ps := make(map[string]map[string]int, len(b.Paths)+maxBadPathsPerHour)
+		for p, m := range b.PathStatus {
+			if _, ok := b.Paths[p]; ok && len(m) > 0 {
 				ps[p] = m
 			}
 		}
@@ -659,8 +849,8 @@ func (c *Collector) saveLocked() {
 			bad  int
 		}
 		extra := make([]badPath, 0, maxBadPathsPerHour)
-		for p, m := range c.bucket.PathStatus {
-			if _, ok := c.bucket.Paths[p]; ok {
+		for p, m := range b.PathStatus {
+			if _, ok := b.Paths[p]; ok {
 				continue
 			}
 			bad := 0
@@ -684,26 +874,45 @@ func (c *Collector) saveLocked() {
 		}
 		for _, e := range extra {
 			total := 0
-			for _, v := range c.bucket.PathStatus[e.path] {
+			for _, v := range b.PathStatus[e.path] {
 				total += v
 			}
-			c.bucket.Paths[e.path] = total
-			ps[e.path] = c.bucket.PathStatus[e.path]
+			b.Paths[e.path] = total
+			ps[e.path] = b.PathStatus[e.path]
 		}
-		c.bucket.PathStatus = ps
+		b.PathStatus = ps
 	}
-	c.savePathIPsLocked()
-	raw, err := json.Marshal(c.bucket)
+	if b.V >= bucketVersion {
+		b.trimPrivate()
+	}
+}
+
+// writeBucket 把一个小时聚合写入磁盘（先写临时文件再改名，避免读到半截 JSON）
+func (c *Collector) writeBucket(b *hourBucket) error {
+	raw, err := json.Marshal(b)
 	if err != nil {
-		return
+		return err
 	}
-	p := c.pathFor(c.bucket.Hour)
+	p := c.pathFor(b.Hour)
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return
+		return err
 	}
 	if err := os.Rename(tmp, p); err != nil {
 		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// saveLocked 把当前小时聚合写入磁盘
+func (c *Collector) saveLocked() {
+	if c.bucket == nil || !c.dirty {
+		return
+	}
+	c.bucket.trim()
+	c.savePathIPsLocked()
+	if err := c.writeBucket(c.bucket); err != nil {
 		return
 	}
 	c.dirty = false
@@ -734,8 +943,101 @@ func (c *Collector) loadHour(hour int64) *hourBucket {
 	if b.PathStatus == nil {
 		b.PathStatus = map[string]map[string]int{}
 	}
+	if b.V >= bucketVersion {
+		if b.PPaths == nil {
+			b.PPaths = map[string]int{}
+		}
+		if b.PStatuses == nil {
+			b.PStatuses = map[string]int{}
+		}
+		if b.PPathStatus == nil {
+			b.PPathStatus = map[string]map[string]int{}
+		}
+	}
 	b.Hour = hour
 	return &b
+}
+
+// backfillMarker 一次性回填完成的标记文件，避免每次启动都重扫日志
+const backfillMarker = ".v2-backfill"
+
+// backfillOnce 升级到 0.2.3 后首次启动时，用当前仍可读的 access.log 重建它覆盖的
+// 小时：旧版聚合文件没有内网子集，关闭「显示内网 / 保留地址」时整小时被跳过，
+// 连公网历史也一起消失。重建后每小时的公网 / 内网可精确拆分。
+// 已轮转的日志无法恢复；日志不可读或重建 0 小时时不写标记，下次启动再试。
+func (c *Collector) backfillOnce() {
+	marker := filepath.Join(c.dir, backfillMarker)
+	if _, err := os.Stat(marker); err == nil {
+		return
+	}
+	c.mu.Lock()
+	logPath := c.logPath
+	c.mu.Unlock()
+	if logPath == "" {
+		return
+	}
+	n, err := c.rebuildFromLog(logPath)
+	if err != nil || n == 0 {
+		return
+	}
+	_ = os.WriteFile(marker, []byte(time.Now().Format(time.RFC3339)), 0o644)
+}
+
+// rebuildFromLog 按小时重建日志覆盖范围内的聚合与路径-来源关联，返回重建的小时数。
+// 每个小时整份替换（日志轮转边界可能少算，可接受）；当前小时同时载入内存，
+// 避免后续落盘用旧数据把它覆盖回去。
+func (c *Collector) rebuildFromLog(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+
+	buckets := map[int64]*hourBucket{}
+	pathIPs := map[int64]map[string]map[string]int{}
+	r := bufio.NewReaderSize(f, 256<<10)
+	for {
+		line, err := r.ReadString('\n')
+		if line != "" {
+			if ts, ip, p, code, ok := c.parseLine(line); ok {
+				h := ts.Truncate(time.Hour).Unix()
+				b := buckets[h]
+				if b == nil {
+					b = newBucket(h)
+					buckets[h] = b
+				}
+				addToBucket(b, ts, ip, p, code)
+				if pathIPs[h] == nil {
+					pathIPs[h] = map[string]map[string]int{}
+				}
+				addPathIP(pathIPs[h], p, ip)
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	for h, b := range buckets {
+		b.trim()
+		if err := c.writeBucket(b); err != nil {
+			return 0, err
+		}
+		c.writePathHour(h, pathIPs[h])
+	}
+	if b, ok := buckets[c.hour]; ok {
+		c.mu.Lock()
+		if c.hour == b.Hour {
+			c.bucket = b
+			c.pathIPs = pathIPs[b.Hour]
+			c.dirty = false
+			c.lastSave = time.Now()
+		}
+		c.mu.Unlock()
+	}
+	return len(buckets), nil
 }
 
 // isBadCode 判断状态码是否为异常请求（4xx / 5xx）
@@ -807,7 +1109,9 @@ func (c *Collector) prune() {
 
 // Query 汇总指定范围（1h / 1d / 7d / 30d）的访问数据。
 // 统计窗口按整点（7 天 / 30 天按整天）对齐，保证聚合文件与总量一致。
-func (c *Collector) Query(rangeKey string) Query {
+// showPrivate 为 false 时从总量、异常、趋势、路径、状态码中扣除内网 / 保留地址子集，
+// 并直接不列出内网来源 IP，效果等同于这些请求从未发生过。
+func (c *Collector) Query(rangeKey string, showPrivate bool) Query {
 	now := time.Now()
 	from := rangeFrom(rangeKey, now)
 
@@ -852,22 +1156,41 @@ func (c *Collector) Query(rangeKey string) Query {
 	loopback := 0
 	for h := from.Truncate(time.Hour).Unix(); h <= now.Truncate(time.Hour).Unix(); h += int64(time.Hour / time.Second) {
 		b := get(h)
-		total += b.Total
-		bad += badOf(b)
+		if !b.visible(showPrivate) {
+			continue
+		}
+		total += b.total(showPrivate)
+		bad += b.bad(showPrivate)
 		for k, v := range b.IPs {
+			if !showPrivate && geo.IsPrivate(k) {
+				continue
+			}
 			ips[k] += v
 			if isLoopback(k) {
 				loopback += v
 			}
 		}
 		for k, v := range b.IPBad {
+			if !showPrivate && geo.IsPrivate(k) {
+				continue
+			}
 			ipBad[k] += v
 		}
 		for k, v := range b.Paths {
-			paths[k] += v
+			if !showPrivate {
+				v -= b.PPaths[k]
+			}
+			if v > 0 {
+				paths[k] += v
+			}
 		}
 		for k, v := range b.Statuses {
-			statuses[k] += v
+			if !showPrivate {
+				v -= b.PStatuses[k]
+			}
+			if v > 0 {
+				statuses[k] += v
+			}
 		}
 	}
 	q.Total = total
@@ -890,8 +1213,11 @@ func (c *Collector) Query(rangeKey string) Query {
 		}
 		for h := prevFrom.Truncate(time.Hour).Unix(); h < from.Unix(); h += int64(time.Hour / time.Second) {
 			b := get(h)
-			q.PrevTotal += b.Total
-			q.PrevBad += badOf(b)
+			if !b.visible(showPrivate) {
+				continue
+			}
+			q.PrevTotal += b.total(showPrivate)
+			q.PrevBad += b.bad(showPrivate)
 		}
 	}
 
@@ -928,7 +1254,11 @@ func (c *Collector) Query(rangeKey string) Query {
 		last := now.Minute() / 10
 		for i := 0; i <= last; i++ {
 			ts := from.Add(time.Duration(i) * 10 * time.Minute)
-			q.Points = append(q.Points, Point{Ts: ts.Unix(), Count: b.Slots[i], Bad: b.Bad[i]})
+			cnt, badN := 0, 0
+			if b.visible(showPrivate) {
+				cnt, badN = b.slots(i, showPrivate)
+			}
+			q.Points = append(q.Points, Point{Ts: ts.Unix(), Count: cnt, Bad: badN})
 		}
 	case "7d", "30d":
 		days := 7
@@ -940,8 +1270,11 @@ func (c *Collector) Query(rangeKey string) Query {
 			sum, badSum := 0, 0
 			for h := 0; h < 24; h++ {
 				b := get(d.Add(time.Duration(h) * time.Hour).Unix())
-				sum += b.Total
-				badSum += badOf(b)
+				if !b.visible(showPrivate) {
+					continue
+				}
+				sum += b.total(showPrivate)
+				badSum += b.bad(showPrivate)
 			}
 			q.Points = append(q.Points, Point{Ts: d.Unix(), Count: sum, Bad: badSum})
 		}
@@ -949,7 +1282,11 @@ func (c *Collector) Query(rangeKey string) Query {
 		for i := 23; i >= 0; i-- {
 			ts := now.Truncate(time.Hour).Add(-time.Duration(i) * time.Hour)
 			b := get(ts.Unix())
-			q.Points = append(q.Points, Point{Ts: ts.Unix(), Count: b.Total, Bad: badOf(b)})
+			cnt, badN := 0, 0
+			if b.visible(showPrivate) {
+				cnt, badN = b.total(showPrivate), b.bad(showPrivate)
+			}
+			q.Points = append(q.Points, Point{Ts: ts.Unix(), Count: cnt, Bad: badN})
 		}
 	}
 	if q.Points == nil {
@@ -975,7 +1312,8 @@ func rangeFrom(rangeKey string, now time.Time) time.Time {
 
 // PathSources 返回指定窗口内某条路径的来源 IP Top N。
 // 路径-IP 关联只保留 PathIPRetentionDays 天，窗口更长时只统计最近 7 天（Partial=true）。
-func (c *Collector) PathSources(path, rangeKey string, n int) SourceQuery {
+// showPrivate 为 false 时内网 / 保留地址不出现在来源列表里，Covered 也随之只算可见来源。
+func (c *Collector) PathSources(path, rangeKey string, n int, showPrivate bool) SourceQuery {
 	now := time.Now()
 	from := rangeFrom(rangeKey, now)
 	cut := now.AddDate(0, 0, -PathIPRetentionDays)
@@ -1002,6 +1340,9 @@ func (c *Collector) PathSources(path, rangeKey string, n int) SourceQuery {
 			m = c.loadPathHour(h)[path]
 		}
 		for ip, v := range m {
+			if !showPrivate && geo.IsPrivate(ip) {
+				continue
+			}
 			counts[ip] += v
 			covered += v
 		}
@@ -1033,7 +1374,8 @@ func statusMatcher(status string) func(string) bool {
 
 // PathsByStatus 返回指定窗口内某个状态码（或 bad / 4xx / 5xx 汇总）对应的
 // 访问路径 Top N，用于「被访问路径」面板按状态码细分结果。
-func (c *Collector) PathsByStatus(status, rangeKey string, n int) StatusPathQuery {
+// showPrivate 为 false 时状态码总数与路径明细都扣除内网 / 保留地址子集。
+func (c *Collector) PathsByStatus(status, rangeKey string, n int, showPrivate bool) StatusPathQuery {
 	now := time.Now()
 	from := rangeFrom(rangeKey, now)
 	if n <= 0 {
@@ -1063,15 +1405,24 @@ func (c *Collector) PathsByStatus(status, rangeKey string, n int) StatusPathQuer
 			b = c.loadHourCached(h)
 			cache[h] = b
 		}
+		if !b.visible(showPrivate) {
+			continue
+		}
 		// 总次数以状态码分布为准：旧版聚合文件没有路径明细，Top 200 之外的
 		// 路径明细也会被裁剪，用 PathStatus 累加会得出偏小的数字
 		for code, v := range b.Statuses {
-			if match(code) {
+			if !showPrivate {
+				v -= b.PStatuses[code]
+			}
+			if v > 0 && match(code) {
 				total += v
 			}
 		}
 		for p, m := range b.PathStatus {
 			for code, v := range m {
+				if !showPrivate {
+					v -= b.PPathStatus[p][code]
+				}
 				if v > 0 && match(code) {
 					paths[p] += v
 					covered += v
@@ -1083,17 +1434,6 @@ func (c *Collector) PathsByStatus(status, rangeKey string, n int) StatusPathQuer
 		covered = total
 	}
 	return StatusPathQuery{Status: status, From: from.Unix(), To: now.Unix(), Total: total, Covered: covered, Paths: topPaths(paths, n)}
-}
-
-// badOf 统计一个小时内 4xx / 5xx 请求数（由状态码分布推导，兼容旧版聚合文件）
-func badOf(b *hourBucket) int {
-	n := 0
-	for code, v := range b.Statuses {
-		if isBadCode(code) {
-			n += v
-		}
-	}
-	return n
 }
 
 func topIPs(m map[string]int, n int) []IPCount {

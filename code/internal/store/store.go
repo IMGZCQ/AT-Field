@@ -67,11 +67,12 @@ type ScanBanConfig struct {
 // Config 持久化偏好：三个防护功能开关 + 扫描防护 + 告警设置。
 // 健康指数与资源指标均为实时采集的真实数据，不再持久化。
 type Config struct {
-	AtDefense  bool          `json:"atDefense"`  // AT 力场防护
-	InvadeScan bool          `json:"invadeScan"` // 实时入侵检测
-	DataSeal   bool          `json:"dataSeal"`   // 数据安全加固
-	ScanBan    ScanBanConfig `json:"scanBan"`
-	Alert      AlertConfig   `json:"alert"`
+	AtDefense   bool          `json:"atDefense"`   // AT 力场防护
+	InvadeScan  bool          `json:"invadeScan"`  // 实时入侵检测
+	DataSeal    bool          `json:"dataSeal"`    // 数据安全加固
+	ShowPrivate bool          `json:"showPrivate"` // 界面显示内网 / 保留地址（统计照旧，仅影响展示）
+	ScanBan     ScanBanConfig `json:"scanBan"`
+	Alert       AlertConfig   `json:"alert"`
 }
 
 // DefaultScanBan 返回默认扫描防护设置（关闭）
@@ -98,7 +99,7 @@ func DefaultAlert() AlertConfig {
 
 // Default 返回默认偏好
 func Default() Config {
-	return Config{AtDefense: true, InvadeScan: true, DataSeal: true, ScanBan: DefaultScanBan(), Alert: DefaultAlert()}
+	return Config{AtDefense: true, InvadeScan: true, DataSeal: true, ShowPrivate: true, ScanBan: DefaultScanBan(), Alert: DefaultAlert()}
 }
 
 // Normalize 补齐缺失或非法的告警阈值（兼容旧版本配置文件）

@@ -491,7 +491,7 @@ func (s *Server) handleWebSummary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"available": false, "ips": []webIP{}, "points": []weblog.Point{}, "paths": []weblog.PathCount{}, "statuses": []weblog.StatusCount{}, "countries": []webCountry{}})
 		return
 	}
-	q := s.web.Query(r.URL.Query().Get("range"))
+	q := s.web.Query(r.URL.Query().Get("range"), s.store.Config().ShowPrivate)
 
 	ips := make([]webIP, len(q.IPs))
 	var wg sync.WaitGroup
@@ -587,7 +587,7 @@ func (s *Server) handleWebPathSources(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"path": name, "ips": []webIP{}, "covered": 0})
 		return
 	}
-	q := s.web.PathSources(name, r.URL.Query().Get("range"), 5)
+	q := s.web.PathSources(name, r.URL.Query().Get("range"), 5, s.store.Config().ShowPrivate)
 	ips := make([]webIP, len(q.IPs))
 	var wg sync.WaitGroup
 	for i, it := range q.IPs {
@@ -643,7 +643,7 @@ func (s *Server) handleWebPaths(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": status, "total": 0, "covered": 0, "paths": []weblog.PathCount{}})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.web.PathsByStatus(status, r.URL.Query().Get("range"), 10))
+	writeJSON(w, http.StatusOK, s.web.PathsByStatus(status, r.URL.Query().Get("range"), 10, s.store.Config().ShowPrivate))
 }
 
 // netWindow 网络页所选时限对应的统计窗口

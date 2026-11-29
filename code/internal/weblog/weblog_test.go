@@ -34,7 +34,7 @@ func TestCollectAndQuery(t *testing.T) {
 	c.logPath = logPath
 	c.poll()
 
-	q := c.Query("1h")
+	q := c.Query("1h", true)
 	if q.Total != 3 {
 		t.Fatalf("总请求数 = %d, 期望 3", q.Total)
 	}
@@ -80,7 +80,7 @@ func TestScanDetectionAndRecentBad(t *testing.T) {
 	}
 	c.consume(strings.Join(lines, "\n") + "\n")
 
-	q := c.Query("1h")
+	q := c.Query("1h", true)
 	if q.Bad != 30 {
 		t.Fatalf("异常请求总数 = %d, 期望 30", q.Bad)
 	}
@@ -123,12 +123,12 @@ func TestQueryPrevWindowAnd30d(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	q := c.Query("1h")
+	q := c.Query("1h", true)
 	if q.PrevTotal != 4 || q.PrevBad != 1 {
 		t.Fatalf("环比窗口 = %d/%d, 期望 4/1", q.PrevTotal, q.PrevBad)
 	}
 
-	q30 := c.Query("30d")
+	q30 := c.Query("30d", true)
 	if len(q30.Points) != RetentionDays {
 		t.Fatalf("30 天趋势点 = %d, 期望 %d", len(q30.Points), RetentionDays)
 	}
@@ -188,7 +188,7 @@ func TestSaveKeepsBadPaths(t *testing.T) {
 		t.Fatalf("路径数 = %d, 期望 %d", len(b.Paths), maxPathsPerHour+1)
 	}
 
-	q := c.PathsByStatus("404", "1h", 10)
+	q := c.PathsByStatus("404", "1h", 10, true)
 	if q.Total != 5 || q.Covered != 5 {
 		t.Fatalf("404 路径统计 = %d/%d, 期望 5/5", q.Total, q.Covered)
 	}
@@ -239,7 +239,7 @@ func TestPathsByStatusAggregate(t *testing.T) {
 		{"404", 3, 3, "/a", 3},
 	}
 	for _, tc := range cases {
-		q := c.PathsByStatus(tc.status, "1d", 10)
+		q := c.PathsByStatus(tc.status, "1d", 10, true)
 		if q.Status != tc.status {
 			t.Fatalf("Status = %q, 期望 %q", q.Status, tc.status)
 		}
@@ -281,16 +281,124 @@ func TestOldFormatCompat(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	q := c.PathsByStatus("404", "1d", 10)
+	q := c.PathsByStatus("404", "1d", 10, true)
 	if q.Total != 2 || q.Covered != 0 || len(q.Paths) != 0 {
 		t.Fatalf("旧格式 404 = %d/%d/%d, 期望 2/0/0", q.Total, q.Covered, len(q.Paths))
 	}
-	qb := c.PathsByStatus("bad", "1d", 10)
+	qb := c.PathsByStatus("bad", "1d", 10, true)
 	if qb.Total != 2 {
 		t.Fatalf("旧格式 bad 汇总 = %d, 期望 2", qb.Total)
 	}
-	if all := c.Query("1d"); all.Bad != 2 {
+	if all := c.Query("1d", true); all.Bad != 2 {
 		t.Fatalf("旧格式异常请求总数 = %d, 期望 2", all.Bad)
+	}
+}
+
+func TestHidePrivateSubtractsFromEverything(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	ts := now.Format("02/Jan/2006:15:04:05 -0700")
+	lines := []string{
+		fmt.Sprintf(`192.168.1.5 - - [%s] "GET /sync HTTP/1.1" 200 12 "-" "UA"`, ts),
+		fmt.Sprintf(`192.168.1.5 - - [%s] "POST /sync/upload HTTP/1.1" 200 12 "-" "UA"`, ts),
+		fmt.Sprintf(`10.0.0.9 - - [%s] "GET /sync HTTP/1.1" 404 12 "-" "UA"`, ts),
+		fmt.Sprintf(`1.2.3.4 - - [%s] "GET /home HTTP/1.1" 200 12 "-" "UA"`, ts),
+	}
+	hour := now.Truncate(time.Hour).Unix()
+	c := &Collector{
+		dir: dir, hour: hour, bucket: newBucket(hour), lastSave: now,
+		recentBad: map[string][]int64{},
+		stop:      make(chan struct{}), done: make(chan struct{}),
+	}
+	c.consume(strings.Join(lines, "\n") + "\n")
+
+	q := c.Query("1h", true)
+	if q.Total != 4 || q.Bad != 1 || len(q.Paths) != 3 {
+		t.Fatalf("开启内网显示时统计应完整: total=%d bad=%d paths=%+v", q.Total, q.Bad, q.Paths)
+	}
+
+	q = c.Query("1h", false)
+	if q.Total != 1 || q.Bad != 0 {
+		t.Fatalf("关闭后应只剩公网: total=%d bad=%d", q.Total, q.Bad)
+	}
+	if len(q.IPs) != 1 || q.IPs[0].IP != "1.2.3.4" {
+		t.Fatalf("关闭后来源 IP 应只剩公网: %+v", q.IPs)
+	}
+	if len(q.Paths) != 1 || q.Paths[0].Path != "/home" || q.Paths[0].Count != 1 {
+		t.Fatalf("关闭后路径应只剩公网: %+v", q.Paths)
+	}
+	if len(q.Statuses) != 1 || q.Statuses[0].Code != "200" {
+		t.Fatalf("关闭后状态码应只剩公网: %+v", q.Statuses)
+	}
+	if last := q.Points[len(q.Points)-1]; last.Count != 1 || last.Bad != 0 {
+		t.Fatalf("关闭后趋势应扣除内网: %+v", last)
+	}
+	if len(q.Scans) != 0 {
+		t.Fatalf("关闭后不应出现内网疑似扫描: %+v", q.Scans)
+	}
+	if sp := c.PathsByStatus("bad", "1h", 10, false); sp.Total != 0 || len(sp.Paths) != 0 {
+		t.Fatalf("关闭后按状态码细分不应包含内网: %+v", sp)
+	}
+
+	// 旧版聚合文件没有内网子集：关闭时整小时不参与，开回后仍可见
+	// 用 2 小时前的小时，避开 1 小时查询已缓存的上一小时
+	legacy := newBucket(hour - 2*int64(time.Hour/time.Second))
+	legacy.V = 0
+	legacy.Total = 9
+	legacy.PTotal = 0
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.pathFor(legacy.Hour), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Query("1d", false); got.Total != 1 {
+		t.Fatalf("关闭时旧格式小时应被跳过: total=%d", got.Total)
+	}
+	if got := c.Query("1d", true); got.Total != 13 {
+		t.Fatalf("开启时旧格式小时仍应可见: total=%d", got.Total)
+	}
+}
+
+func TestRebuildFromLogSplitsPrivate(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	ts := now.Format("02/Jan/2006:15:04:05 -0700")
+	hour := now.Truncate(time.Hour).Unix()
+	c := &Collector{dir: dir, hour: hour, bucket: newBucket(hour)}
+
+	// 旧版聚合文件：没有内网子集，关闭内网显示时整小时会被跳过
+	legacy := newBucket(hour)
+	legacy.V = 0
+	legacy.Total = 99
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.pathFor(hour), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	logPath := filepath.Join(dir, "access.log")
+	lines := []string{
+		fmt.Sprintf(`192.168.1.5 - - [%s] "GET /sync HTTP/1.1" 200 12 "-" "UA"`, ts),
+		fmt.Sprintf(`192.168.1.5 - - [%s] "GET /sync/upload HTTP/1.1" 200 12 "-" "UA"`, ts),
+		fmt.Sprintf(`113.95.132.244 - - [%s] "GET /home HTTP/1.1" 200 12 "-" "UA"`, ts),
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := c.rebuildFromLog(logPath)
+	if err != nil || n != 1 {
+		t.Fatalf("重建小时数 = %d / %v, 期望 1", n, err)
+	}
+	if got := c.Query("1h", false); got.Total != 1 || len(got.IPs) != 1 || got.IPs[0].IP != "113.95.132.244" {
+		t.Fatalf("重建后关闭内网应只剩公网: total=%d ips=%+v", got.Total, got.IPs)
+	}
+	if got := c.Query("1h", true); got.Total != 3 {
+		t.Fatalf("重建后开启内网应完整: total=%d", got.Total)
 	}
 }
 
@@ -302,7 +410,7 @@ func TestLoadHourCachedLimit(t *testing.T) {
 	c := &Collector{dir: dir, hour: cur, bucket: newBucket(cur)}
 
 	// 当前小时走内存 bucket，不进入跨请求缓存
-	c.Query("1h")
+	c.Query("1h", true)
 	c.cacheMu.Lock()
 	_, hasCur := c.hourCache[cur]
 	c.cacheMu.Unlock()
