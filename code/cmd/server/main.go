@@ -1,5 +1,5 @@
-// 飞牛AT力场 无头服务端：监听 unix socket 与本地 TCP，
-// 提供 Web 界面与 REST 接口，用于 fnOS 统一网关接入。
+// 飞牛AT力场 无头服务端：默认只监听 unix socket，不占用任何端口，
+// 由 fnOS 统一网关转发 Web 界面与 REST 接口。
 package main
 
 import (
@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -31,6 +32,10 @@ func main() {
 	log.SetFlags(log.LstdFlags)
 	log.SetPrefix("[atforcefield] ")
 	log.SetOutput(os.Stderr)
+
+	// 给 Go 堆设软上限：接近时 GC 提前介入，避免长期运行后 RSS 停留在历史峰值。
+	// 只是回收策略，不会因超过上限就杀进程（除非活跃数据本身就超过）。
+	debug.SetMemoryLimit(256 << 20)
 
 	st, err := store.Open()
 	if err != nil {
@@ -81,6 +86,9 @@ func main() {
 		defer web.Close()
 	}
 
+	// 初始化（含日志回填）完成后把空闲内存归还系统，避免启动峰值长期挂在 RSS 上
+	debug.FreeOSMemory()
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -92,17 +100,20 @@ func main() {
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 15 * time.Second}
 
 	listeners := make([]net.Listener, 0, 2)
-	if ln, err := net.Listen("tcp", config.Addr()); err != nil {
-		log.Printf("TCP 监听失败 %s: %v", config.Addr(), err)
-	} else {
-		log.Printf("HTTP 监听: http://%s", ln.Addr())
+	if runtime.GOOS != "windows" {
+		ln, err := listenUnix(config.SockPath())
+		if err != nil {
+			log.Fatalf("Unix socket 监听失败 %s: %v", config.SockPath(), err)
+		}
+		log.Printf("Unix socket 监听: %s", config.SockPath())
 		listeners = append(listeners, ln)
 	}
-	if runtime.GOOS != "windows" {
-		if ln, err := listenUnix(config.SockPath()); err != nil {
-			log.Printf("Unix socket 监听失败 %s: %v", config.SockPath(), err)
+	// 默认不占端口；仅显式设置 ATFF_ADDR（或 Windows 开发环境）时才额外监听 TCP
+	if addr := config.Addr(); addr != "" {
+		if ln, err := net.Listen("tcp", addr); err != nil {
+			log.Printf("TCP 监听失败 %s: %v", addr, err)
 		} else {
-			log.Printf("Unix socket 监听: %s", config.SockPath())
+			log.Printf("HTTP 监听: http://%s", ln.Addr())
 			listeners = append(listeners, ln)
 		}
 	}

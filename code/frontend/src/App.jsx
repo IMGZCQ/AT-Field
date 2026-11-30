@@ -717,6 +717,19 @@ const fmtTime = (ts) => {
   return `${d.getMonth() + 1}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
+// 尝试时段：同一天只写一次日期，跨天写完整起止
+const fmtSpan = (first, last) => {
+  if (!first && !last) return '—'
+  if (!first || !last || first === last) return fmtTime(first || last)
+  const a = new Date(first * 1000)
+  const b = new Date(last * 1000)
+  const sameDay = a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+  const p = (n) => String(n).padStart(2, '0')
+  return sameDay
+    ? `${fmtTime(first)} → ${p(b.getHours())}:${p(b.getMinutes())}`
+    : `${fmtTime(first)} → ${fmtTime(last)}`
+}
+
 // 导出 CSV 用：带年份与秒，Excel 打开不会歧义
 const fmtTimeFull = (ts) => {
   const d = new Date(ts * 1000)
@@ -1879,7 +1892,7 @@ function Network({ data }) {
         ) : (
           <div className="ip-table">
             <div className="ip-grid ip-head">
-              <span>来源 IP</span><span>失败次数</span><span>最近尝试</span><span>账号</span><span>归属地</span>
+              <span>来源 IP</span><span>失败次数</span><span>尝试时段</span><span>账号</span><span>归属地</span>
             </div>
             {failedView.map((f) => {
               const key = `i:${f.ip}`
@@ -1893,7 +1906,7 @@ function Network({ data }) {
                       <em className="net-caret">›</em>
                     </span>
                     <span className="ip-count">{f.count} 次</span>
-                    <span>{f.lastTs ? fmtTime(f.lastTs) : '—'}</span>
+                    <span className="ip-span">{fmtSpan(f.firstTs, f.lastTs)}</span>
                     <span className="mono">{f.user || '—'}</span>
                     <span>{geoCell(f.ip)}</span>
                   </div>
@@ -1901,6 +1914,7 @@ function Network({ data }) {
                     <div className="net-detail">
                       <div><span>来源 IP</span><b className="mono">{f.ip}</b></div>
                       <div><span>失败次数</span><b>{f.count} 次</b></div>
+                      <div><span>尝试时段</span><b>{fmtSpan(f.firstTs, f.lastTs)}</b></div>
                       <div><span>最近尝试</span><b>{f.lastTs ? fmtTime(f.lastTs) : '—'}</b></div>
                       <div><span>尝试账号</span><b className="mono">{f.user || '—'}</b></div>
                       <div><span>封禁状态</span><b>{banStatus(f.ip)}</b></div>

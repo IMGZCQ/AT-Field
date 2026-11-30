@@ -1144,7 +1144,7 @@ body {
 .ip-table { display: flex; flex-direction: column; }
 .ip-grid {
   display: grid;
-  grid-template-columns: 1.5fr 0.8fr 1fr 0.9fr 1.9fr;
+  grid-template-columns: 1.45fr 0.75fr 1.2fr 0.85fr 1.75fr;
   align-items: center;
   gap: 10px;
   padding: 9px 4px;
@@ -1163,6 +1163,7 @@ body {
 .ip-grid > span:nth-child(3),
 .ip-grid > span:nth-child(4) { color: var(--text-dim); }
 .ip-count { color: var(--warning-strong); font-weight: 600; }
+.ip-span { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tag {
   display: inline-block;
   margin-left: 6px;

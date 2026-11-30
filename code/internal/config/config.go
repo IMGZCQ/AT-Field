@@ -5,6 +5,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -21,7 +22,7 @@ const (
 	// EnvDataDir 覆盖持久化数据目录，指向 NAS 共享目录
 	EnvDataDir = "ATFF_DATA_DIR"
 
-	// DefaultAddr 默认只监听回环，避免无认证接口暴露到局域网
+	// DefaultAddr 仅用于 Windows 开发调试（没有 unix socket 可用），只监听回环
 	DefaultAddr = "127.0.0.1:9971"
 )
 
@@ -69,12 +70,17 @@ func SockPath() string {
 	return filepath.Join(Root(), "AT-ForceField.sock")
 }
 
-// Addr 返回 TCP 监听地址
+// Addr 返回额外监听的 TCP 地址，空串表示不占用任何端口。
+// 生产环境默认只监听 unix socket（由 fnOS 统一网关接入），
+// 仅在显式设置 ATFF_ADDR 时开启 TCP；Windows 无 unix socket，回落回环端口供开发调试。
 func Addr() string {
 	if v := strings.TrimSpace(os.Getenv(EnvAddr)); v != "" {
 		return v
 	}
-	return DefaultAddr
+	if runtime.GOOS == "windows" {
+		return DefaultAddr
+	}
+	return ""
 }
 
 // BasePath 返回 fnOS 统一网关路径前缀，例如 /app/feiniu-atforcefield

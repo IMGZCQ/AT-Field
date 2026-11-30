@@ -51,11 +51,12 @@ type State struct {
 
 // FailIP 一个失败登录来源 IP 的统计信息
 type FailIP struct {
-	IP     string `json:"ip"`
-	Count  int    `json:"count"`
-	LastTS int64  `json:"lastTs"` // 最近一次尝试时间
-	User   string `json:"user"`   // 最近一次尝试使用的账号
-	Banned bool   `json:"banned"` // 是否已在 fail2ban 封禁名单
+	IP      string `json:"ip"`
+	Count   int    `json:"count"`
+	FirstTS int64  `json:"firstTs"` // 统计窗口内最早一次尝试时间
+	LastTS  int64  `json:"lastTs"`  // 最近一次尝试时间
+	User    string `json:"user"`    // 最近一次尝试使用的账号
+	Banned  bool   `json:"banned"`  // 是否已在 fail2ban 封禁名单
 }
 
 // Event 一条真实安全事件
@@ -283,6 +284,9 @@ func scanFailedLogins(win time.Duration) FailScan {
 			agg[ip] = it
 		}
 		it.Count++
+		if it.FirstTS == 0 || ts < it.FirstTS {
+			it.FirstTS = ts
+		}
 		if ts >= it.LastTS {
 			it.LastTS = ts
 			it.User = user

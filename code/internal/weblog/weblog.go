@@ -31,8 +31,9 @@ const (
 	maxPathsPerHour = 200
 	// maxBadPathsPerHour 在 Top 路径之外额外保留的异常状态（4xx / 5xx）路径数
 	maxBadPathsPerHour = 50
-	// maxHourCache 跨请求缓存的已封盘小时数上限（约 14 天），防止长期运行时内存膨胀
-	maxHourCache = 336
+	// maxHourCache 跨请求缓存的已封盘小时数上限（约 3 天），控制长期运行时的常驻内存；
+	// 更长的窗口按需读盘，避免 7 天 / 30 天视图把几百个小时桶全部留在内存里
+	maxHourCache = 72
 	// maxIPsPerPath 单小时每条路径最多保留的来源 IP 数
 	maxIPsPerPath = 10
 	// PathIPRetentionDays 路径-来源 IP 关联的保留天数（比整体聚合短，控制磁盘占用）
@@ -340,6 +341,11 @@ type Query struct {
 	Statuses  []StatusCount `json:"statuses"`
 }
 
+type queryCacheEntry struct {
+	at time.Time
+	q  Query
+}
+
 // Collector 日志采集器
 type Collector struct {
 	dir      string
@@ -364,6 +370,11 @@ type Collector struct {
 	cacheMu   sync.Mutex
 	hourCache map[int64]*hourBucket
 	cacheKeys []int64 // 按载入先后记录，超出上限时淘汰最早的一条
+
+	// 长窗口查询结果缓存：7 天 / 30 天是整点粒度，重复查询只需复用结果，
+	// 避免每 60 秒轮询都把几百个小时文件重新读一遍
+	qMu    sync.Mutex
+	qCache map[string]queryCacheEntry
 
 	stop chan struct{}
 	done chan struct{}
@@ -986,6 +997,8 @@ func (c *Collector) backfillOnce() {
 // rebuildFromLog 按小时重建日志覆盖范围内的聚合与路径-来源关联，返回重建的小时数。
 // 每个小时整份替换（日志轮转边界可能少算，可接受）；当前小时同时载入内存，
 // 避免后续落盘用旧数据把它覆盖回去。
+// 重建按小时流式进行：日志跨过更晚的小时后，更早的小时立即裁剪并落盘释放，
+// 避免被扫描时整份日志（可能有数十万条唯一路径）同时堆在内存里。
 func (c *Collector) rebuildFromLog(path string) (int, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -995,22 +1008,51 @@ func (c *Collector) rebuildFromLog(path string) (int, error) {
 
 	buckets := map[int64]*hourBucket{}
 	pathIPs := map[int64]map[string]map[string]int{}
+	count := 0
+	newest := int64(0)
+	flush := func(h int64) error {
+		b := buckets[h]
+		if b == nil {
+			return nil
+		}
+		b.trim()
+		if err := c.writeBucket(b); err != nil {
+			return err
+		}
+		c.writePathHour(h, pathIPs[h])
+		delete(buckets, h)
+		delete(pathIPs, h)
+		return nil
+	}
+
 	r := bufio.NewReaderSize(f, 256<<10)
 	for {
 		line, err := r.ReadString('\n')
 		if line != "" {
 			if ts, ip, p, code, ok := c.parseLine(line); ok {
 				h := ts.Truncate(time.Hour).Unix()
-				b := buckets[h]
-				if b == nil {
-					b = newBucket(h)
-					buckets[h] = b
+				if buckets[h] == nil {
+					buckets[h] = newBucket(h)
+					count++
 				}
-				addToBucket(b, ts, ip, p, code)
+				addToBucket(buckets[h], ts, ip, p, code)
 				if pathIPs[h] == nil {
 					pathIPs[h] = map[string]map[string]int{}
 				}
 				addPathIP(pathIPs[h], p, ip)
+				// access.log 按时间顺序追加：保留最近 2 小时，容忍时间戳轻微回退，
+				// 更早的小时不会再有新行，可以立即落盘释放
+				if h > newest {
+					newest = h
+					cutoff := newest - int64(time.Hour/time.Second)
+					for ph := range buckets {
+						if ph < cutoff {
+							if err := flush(ph); err != nil {
+								return 0, err
+							}
+						}
+					}
+				}
 			}
 		}
 		if err == io.EOF {
@@ -1020,24 +1062,29 @@ func (c *Collector) rebuildFromLog(path string) (int, error) {
 			return 0, err
 		}
 	}
-	for h, b := range buckets {
-		b.trim()
-		if err := c.writeBucket(b); err != nil {
+
+	// 当前小时仍要留在内存里继续累积，先取出引用，其余小时落盘后释放
+	var curB *hourBucket
+	var curP map[string]map[string]int
+	if b, ok := buckets[c.hour]; ok {
+		curB, curP = b, pathIPs[c.hour]
+	}
+	for h := range buckets {
+		if err := flush(h); err != nil {
 			return 0, err
 		}
-		c.writePathHour(h, pathIPs[h])
 	}
-	if b, ok := buckets[c.hour]; ok {
+	if curB != nil {
 		c.mu.Lock()
-		if c.hour == b.Hour {
-			c.bucket = b
-			c.pathIPs = pathIPs[b.Hour]
+		if c.hour == curB.Hour {
+			c.bucket = curB
+			c.pathIPs = curP
 			c.dirty = false
 			c.lastSave = time.Now()
 		}
 		c.mu.Unlock()
 	}
-	return len(buckets), nil
+	return count, nil
 }
 
 // isBadCode 判断状态码是否为异常请求（4xx / 5xx）
@@ -1115,6 +1162,24 @@ func (c *Collector) Query(rangeKey string, showPrivate bool) Query {
 	now := time.Now()
 	from := rangeFrom(rangeKey, now)
 
+	// 7 天 / 30 天窗口是整点粒度，70 秒内复用上次结果，避免 60 秒轮询反复读几百个小时文件；
+	// 1 小时 / 24 小时只做 5 秒去重缓存，保持接近实时。
+	cacheKey := rangeKey
+	if showPrivate {
+		cacheKey += "|p"
+	}
+	ttl := 5 * time.Second
+	if rangeKey == "7d" || rangeKey == "30d" {
+		ttl = 70 * time.Second
+	}
+	c.qMu.Lock()
+	if ent, ok := c.qCache[cacheKey]; ok && time.Since(ent.at) < ttl {
+		q := ent.q
+		c.qMu.Unlock()
+		return q
+	}
+	c.qMu.Unlock()
+
 	c.mu.Lock()
 	q := Query{
 		Available: c.logPath != "",
@@ -1132,19 +1197,13 @@ func (c *Collector) Query(rangeKey string, showPrivate bool) Query {
 	}
 	c.mu.Unlock()
 
-	cache := map[int64]*hourBucket{}
+	// 逐小时读取、累加后立即丢弃：不再把整个窗口（30 天可达 720 个小时）的小时桶
+	// 同时留在内存里，只有已封盘小时的 LRU 缓存会常驻。
 	get := func(h int64) *hourBucket {
-		if b, ok := cache[h]; ok {
-			return b
-		}
-		var b *hourBucket
 		if h == curHour && cur != nil {
-			b = cur
-		} else {
-			b = c.loadHourCached(h)
+			return cur
 		}
-		cache[h] = b
-		return b
+		return c.loadHourCached(h)
 	}
 
 	// 聚合窗口内的 IP / 路径 / 状态码 / 异常请求
@@ -1154,43 +1213,84 @@ func (c *Collector) Query(rangeKey string, showPrivate bool) Query {
 	statuses := map[string]int{}
 	total, bad := 0, 0
 	loopback := 0
+
+	// 7 天 / 30 天趋势按天累计；1 天趋势按小时累计；1 小时趋势在循环后按 10 分钟分段生成
+	days := 0
+	switch rangeKey {
+	case "7d":
+		days = 7
+	case "30d":
+		days = RetentionDays
+	}
+	dayCounts := make([]int, days)
+	dayBads := make([]int, days)
+	dayIdx := 0
+	dayKey := ""
+	var hourPoints []Point
+	var lastB *hourBucket
+
 	for h := from.Truncate(time.Hour).Unix(); h <= now.Truncate(time.Hour).Unix(); h += int64(time.Hour / time.Second) {
 		b := get(h)
-		if !b.visible(showPrivate) {
-			continue
-		}
-		total += b.total(showPrivate)
-		bad += b.bad(showPrivate)
-		for k, v := range b.IPs {
-			if !showPrivate && geo.IsPrivate(k) {
-				continue
-			}
-			ips[k] += v
-			if isLoopback(k) {
-				loopback += v
+		vis := b.visible(showPrivate)
+		lastB = b
+		if days > 0 {
+			k := time.Unix(h, 0).Format("2006-01-02")
+			if dayKey == "" {
+				dayKey = k
+			} else if k != dayKey {
+				dayKey = k
+				dayIdx++
 			}
 		}
-		for k, v := range b.IPBad {
-			if !showPrivate && geo.IsPrivate(k) {
-				continue
+		if vis {
+			total += b.total(showPrivate)
+			bad += b.bad(showPrivate)
+			for k, v := range b.IPs {
+				if !showPrivate && geo.IsPrivate(k) {
+					continue
+				}
+				ips[k] += v
+				if isLoopback(k) {
+					loopback += v
+				}
 			}
-			ipBad[k] += v
+			for k, v := range b.IPBad {
+				if !showPrivate && geo.IsPrivate(k) {
+					continue
+				}
+				ipBad[k] += v
+			}
+			for k, v := range b.Paths {
+				if !showPrivate {
+					v -= b.PPaths[k]
+				}
+				if v > 0 {
+					paths[k] += v
+				}
+			}
+			for k, v := range b.Statuses {
+				if !showPrivate {
+					v -= b.PStatuses[k]
+				}
+				if v > 0 {
+					statuses[k] += v
+				}
+			}
 		}
-		for k, v := range b.Paths {
-			if !showPrivate {
-				v -= b.PPaths[k]
+		switch {
+		case days > 0:
+			if vis && dayIdx < days {
+				dayCounts[dayIdx] += b.total(showPrivate)
+				dayBads[dayIdx] += b.bad(showPrivate)
 			}
-			if v > 0 {
-				paths[k] += v
+		case rangeKey == "1h":
+			// 1 小时窗口只有当前小时，循环结束后再按 10 分钟分段生成趋势
+		default:
+			cnt, badN := 0, 0
+			if vis {
+				cnt, badN = b.total(showPrivate), b.bad(showPrivate)
 			}
-		}
-		for k, v := range b.Statuses {
-			if !showPrivate {
-				v -= b.PStatuses[k]
-			}
-			if v > 0 {
-				statuses[k] += v
-			}
+			hourPoints = append(hourPoints, Point{Ts: h, Count: cnt, Bad: badN})
 		}
 	}
 	q.Total = total
@@ -1246,52 +1346,42 @@ func (c *Collector) Query(rangeKey string, showPrivate bool) Query {
 	}
 	q.Scans = scans
 
-	// 趋势点位
+	// 趋势点位：主循环已经逐小时累加，这里不再重复读盘
 	switch rangeKey {
 	case "1h":
 		// 统计窗口就是本小时，趋势只画到当前 10 分钟，避免出现「未来时段为 0」的假下跌
-		b := get(from.Unix())
+		if lastB == nil {
+			lastB = get(from.Unix())
+		}
 		last := now.Minute() / 10
 		for i := 0; i <= last; i++ {
 			ts := from.Add(time.Duration(i) * 10 * time.Minute)
 			cnt, badN := 0, 0
-			if b.visible(showPrivate) {
-				cnt, badN = b.slots(i, showPrivate)
+			if lastB.visible(showPrivate) {
+				cnt, badN = lastB.slots(i, showPrivate)
 			}
 			q.Points = append(q.Points, Point{Ts: ts.Unix(), Count: cnt, Bad: badN})
 		}
 	case "7d", "30d":
-		days := 7
-		if rangeKey == "30d" {
-			days = RetentionDays
-		}
 		for i := 0; i < days; i++ {
 			d := from.AddDate(0, 0, i)
-			sum, badSum := 0, 0
-			for h := 0; h < 24; h++ {
-				b := get(d.Add(time.Duration(h) * time.Hour).Unix())
-				if !b.visible(showPrivate) {
-					continue
-				}
-				sum += b.total(showPrivate)
-				badSum += b.bad(showPrivate)
-			}
-			q.Points = append(q.Points, Point{Ts: d.Unix(), Count: sum, Bad: badSum})
+			q.Points = append(q.Points, Point{Ts: d.Unix(), Count: dayCounts[i], Bad: dayBads[i]})
 		}
 	default:
-		for i := 23; i >= 0; i-- {
-			ts := now.Truncate(time.Hour).Add(-time.Duration(i) * time.Hour)
-			b := get(ts.Unix())
-			cnt, badN := 0, 0
-			if b.visible(showPrivate) {
-				cnt, badN = b.total(showPrivate), b.bad(showPrivate)
-			}
-			q.Points = append(q.Points, Point{Ts: ts.Unix(), Count: cnt, Bad: badN})
-		}
+		q.Points = hourPoints
 	}
 	if q.Points == nil {
 		q.Points = []Point{}
 	}
+
+	// 7 天 / 30 天为整点粒度，做短时间结果缓存，避免前端每 60 秒轮询都重读几百个小时文件；
+	// 1 小时 / 24 小时保持接近实时，仅防止重复请求造成的重复计算。
+	c.qMu.Lock()
+	if c.qCache == nil {
+		c.qCache = map[string]queryCacheEntry{}
+	}
+	c.qCache[cacheKey] = queryCacheEntry{at: time.Now(), q: q}
+	c.qMu.Unlock()
 	return q
 }
 
@@ -1393,17 +1483,12 @@ func (c *Collector) PathsByStatus(status, rangeKey string, n int, showPrivate bo
 	paths := map[string]int{}
 	total := 0
 	covered := 0
-	cache := map[int64]*hourBucket{}
 	for h := from.Truncate(time.Hour).Unix(); h <= now.Truncate(time.Hour).Unix(); h += int64(time.Hour / time.Second) {
 		var b *hourBucket
-		switch {
-		case h == curHour && cur != nil:
+		if h == curHour && cur != nil {
 			b = cur
-		case cache[h] != nil:
-			b = cache[h]
-		default:
+		} else {
 			b = c.loadHourCached(h)
-			cache[h] = b
 		}
 		if !b.visible(showPrivate) {
 			continue
