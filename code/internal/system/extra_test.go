@@ -1,6 +1,10 @@
 package system
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 // splitHostPort 是 ss 输出解析的地基，IPv4 / IPv6 / 通配三种形态都要对
 func TestSplitHostPort(t *testing.T) {
@@ -30,10 +34,10 @@ func TestSplitHostPort(t *testing.T) {
 // protoOf 靠方括号与冒号数量区分 tcp / tcp6
 func TestProtoOf(t *testing.T) {
 	cases := map[string]string{
-		"127.0.0.1:22":   "tcp",
-		"0.0.0.0:5668":   "tcp",
-		"[::]:443":       "tcp6",
-		"[::1]:9971":     "tcp6",
+		"127.0.0.1:22":    "tcp",
+		"0.0.0.0:5668":    "tcp",
+		"[::]:443":        "tcp6",
+		"[::1]:9971":      "tcp6",
 		"2408:8207::5:22": "tcp6",
 	}
 	for in, want := range cases {
@@ -68,12 +72,12 @@ func TestParseSSProc(t *testing.T) {
 // decodeProcAddr 要处理 IPv4 小端序、IPv6 的 4 个 32 位字各自小端、以及 ::ffff: 映射
 func TestDecodeProcAddr(t *testing.T) {
 	cases := map[string]string{
-		"0100007F:1F90":                     "127.0.0.1:8080", // 127.0.0.1:8080
-		"0100007F:0016":                     "127.0.0.1:22",
-		"00000000:0016":                     "",             // 0.0.0.0 未连接，丢弃
-		"00000000000000000000000000000000:0016": "",          // :: 未连接，丢弃
+		"0100007F:1F90":                         "127.0.0.1:8080", // 127.0.0.1:8080
+		"0100007F:0016":                         "127.0.0.1:22",
+		"00000000:0016":                         "",                // 0.0.0.0 未连接，丢弃
+		"00000000000000000000000000000000:0016": "",                // :: 未连接，丢弃
 		"0000000000000000FFFF00000A01A8C0:0016": "192.168.1.10:22", // IPv4 映射地址按 IPv4 呈现
-		"garbage":                           "",
+		"garbage":                               "",
 	}
 	for in, want := range cases {
 		if got := decodeProcAddr(in); got != want {
@@ -85,17 +89,61 @@ func TestDecodeProcAddr(t *testing.T) {
 // isPublicBind 决定监听端口是否会在「公网暴露」里被标出来
 func TestIsPublicBind(t *testing.T) {
 	cases := map[string]bool{
-		"":           true,
-		"*":          true,
-		"0.0.0.0":    true,
-		"::":         true,
-		"127.0.0.1":  false,
-		"::1":        false,
+		"":             true,
+		"*":            true,
+		"0.0.0.0":      true,
+		"::":           true,
+		"127.0.0.1":    false,
+		"::1":          false,
 		"192.168.1.10": true,
 	}
 	for in, want := range cases {
 		if got := isPublicBind(in); got != want {
 			t.Errorf("isPublicBind(%q) = %v，期望 %v", in, got, want)
 		}
+	}
+}
+
+// parseUPSCharge 解析 upsc 的 battery.charge，浮点要四舍五入、超范围要夹紧
+func TestParseUPSCharge(t *testing.T) {
+	cases := []struct {
+		in  string
+		pct int
+		ok  bool
+	}{
+		{"device.mfr: CPS\nbattery.charge: 100\nups.status: OL", 100, true},
+		{"battery.charge: 87.6", 88, true},
+		{"battery.charge: 120", 100, true},
+		{"battery.charge: N/A", 0, false},
+		{"ups.status: OB", 0, false},
+		{"", 0, false},
+	}
+	for _, c := range cases {
+		pct, ok := parseUPSCharge(c.in)
+		if ok != c.ok || (ok && pct != c.pct) {
+			t.Errorf("parseUPSCharge(%q) = (%d, %v)，期望 (%d, %v)", c.in, pct, ok, c.pct, c.ok)
+		}
+	}
+}
+
+// readUPSCapacity 在缺少 capacity 时要能从 energy_now / energy_full 折算
+func TestReadUPSCapacity(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "capacity"), []byte("87\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if pct, ok := readUPSCapacity(dir); !ok || pct != 87 {
+		t.Errorf("capacity = (%d, %v)，期望 (87, true)", pct, ok)
+	}
+
+	dir2 := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir2, "energy_now"), []byte("5000\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir2, "energy_full"), []byte("10000\n"), 0o644)
+	if pct, ok := readUPSCapacity(dir2); !ok || pct != 50 {
+		t.Errorf("energy 折算 = (%d, %v)，期望 (50, true)", pct, ok)
+	}
+
+	if _, ok := readUPSCapacity(t.TempDir()); ok {
+		t.Error("空目录不应读出电量")
 	}
 }

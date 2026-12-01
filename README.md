@@ -2,7 +2,7 @@
 
 > 为飞牛 fnOS NAS 打造的一体化安全面板：真实系统指标、防护开关、网络与服务排障、扫描自动封禁、告警推送与操作审计，全部集中在一个页面里。
 
-![version](https://img.shields.io/badge/version-0.2.6-7c5cff?style=flat-square)
+![version](https://img.shields.io/badge/version-0.2.8-7c5cff?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-fnOS%20%2F%20Linux-2ea043?style=flat-square)
 ![go](https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white)
 ![react](https://img.shields.io/badge/React-18%20%2B%20Vite-61DAFB?style=flat-square&logo=react&logoColor=black)
@@ -32,10 +32,11 @@
 - CPU、内存、各分区存储、系统负载、CPU/硬盘温度、UPS、在线用户。
 - 7 天指标历史按 24 点聚合，1 小时 / 1 天 / 7 天三种粒度切换。
 - 健康指数构成拆解 + 健康分档说明。
-- **安全基线检查**逐项给出结论（SSH 密码登录、防火墙、fail2ban / nft 封禁、SMART、sshd 配置等），并给出修复建议。
+- **安全基线检查**逐项给出结论（SSH 密码登录、防火墙、fail2ban / nft 封禁、SMART、sshd 配置等），并给出修复建议；SMART 查询带 `-n standby`，休眠硬盘不会被唤醒。
 
 ### 网络与服务 · 谁在连我的 NAS
 - 实时上行 / 下行速率、1 小时 / 1 天 / 7 天 / 30 天吞吐趋势与流量用量统计。
+- **流量用量 · 进程明细**：按进程查看上下行与占比，点开进程可展开对端 IP Top 10（来源 / 目标）、字节数与归属地。
 - 活动连接 Top 排行与完整明细（进程、PID、远端地址），可按需断开，默认保护系统关键端口。
 - 监听端口、运行中服务、20 项服务状态总览。
 - **可疑 IP 分析**：失败登录来源、归属地、次数、尝试时段（首次 → 最近）、一键封禁 / 解封。
@@ -102,16 +103,30 @@
 > 完整版本与安装包见 [Releases](https://github.com/IMGZCQ/AT-Field/releases)，最新版本会默认展开。
 
 <details open>
-<summary><b>v0.2.6</b> · 默认零端口监听</summary>
+<summary><b>v0.2.8</b> · 进程流量对端明细</summary>
 
-- 大幅降低内存占用
-- 服务端不再占用任何 TCP 端口，统一网关直接接入
-- 需要直连调试时显式设置 `ATFF_ADDR`（例如 `127.0.0.1:9971`）才会额外监听回环端口；Windows 开发环境照旧自动回落回环端口
+- 进程明细可点击展开：显示该进程在所选时限内的对端 IP Top 10，标注「来源」（对方连入）或「目标」（本进程主动连出），并列出行 / 上行字节、占本进程流量比例与归属地
+- 对端明细按小时聚合、单独存于 `proc_peers.jsonl`，每进程每小时最多保留 20 个对端，保留 30 天；只统计 TCP，UDP 与存活不足 3 秒的连接不计入
+- 入站 / 出站方向按监听端口表判断（本地端口处于监听即入站），读不到监听表时按端口大小兜底
+- 展开时才请求，不参与 5 秒轮询；关闭「显示内网 / 保留地址」时对端列表同步过滤内网与保留地址
+- 每 30 分钟归还一次空闲堆页，长期运行 RSS 周期性回落；SMART 巡检加 `-n standby`，休眠硬盘不被唤醒转盘，计为「未检查」
 
 </details>
 
 <details>
-<summary><b>历史版本</b> · v0.2.5 及更早（点击展开）</summary>
+<summary><b>历史版本</b> · v0.2.7 及更早（点击展开）</summary>
+
+### v0.2.7 · UPS 识别对齐飞牛
+
+- 优先通过 NUT 的 `upsc` 读取 UPS：先 `upsc -l` 列出设备，再逐个取 `battery.charge`；读不到才回落内核 `power_supply`
+- 检测到 UPS 但读不到电量时显示「已连接（电量未知）」，不再误报「未接 UPS」；`ups.conf` 中驱动未运行的遗留条目不会被当成已连接
+- 内核回落只认 `type=UPS / Battery` 并跳过外设电池，避免把无线键鼠当 UPS；单次查询 2 秒超时，`upsd` 无响应也不会拖住采样
+
+### v0.2.6 · 默认零端口监听
+
+- 大幅降低内存占用
+- 服务端不再占用任何 TCP 端口，统一网关直接接入
+- 需要直连调试时显式设置 `ATFF_ADDR`（例如 `127.0.0.1:9971`）才会额外监听回环端口；Windows 开发环境照旧自动回落回环端口
 
 ### v0.2.5 · 内存占用优化
 

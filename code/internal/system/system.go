@@ -4,6 +4,7 @@
 package system
 
 import (
+	"context"
 	"math"
 	"math/rand"
 	"os"
@@ -37,7 +38,8 @@ type Metrics struct {
 	TempC            float64 `json:"tempC"`            // CPU 温度（摄氏度），-1 表示无传感器
 	DiskTempC        float64 `json:"diskTempC"`        // 硬盘/SSD 最高温度，-1 表示无传感器
 	LoggedInUsers    int     `json:"loggedInUsers"`    // 当前登录用户数
-	UPSBattery       int     `json:"upsBattery"`       // UPS 电量百分比，-1 表示未接 UPS
+	UPSConnected     bool    `json:"upsConnected"`     // 是否检测到 UPS
+	UPSBattery       int     `json:"upsBattery"`       // UPS 电量百分比，-1 表示电量未知
 
 	DiskVolumes []Volume `json:"diskVolumes"` // 各数据分区/存储池
 
@@ -111,7 +113,7 @@ func (s *Sampler) Sample() Metrics {
 	m.TempC = readTemp()
 	m.DiskTempC = readDiskTemp()
 	m.LoggedInUsers = readWho()
-	m.UPSBattery = readUPS()
+	m.UPSConnected, m.UPSBattery = readUPS()
 
 	cpuTotal, cpuIdle, okCPU := readCPUTimes()
 	rx, tx, okNet := readNetBytes()
@@ -703,21 +705,131 @@ func readWho() int {
 	return n
 }
 
-// readUPS 读取 UPS 电量百分比（/sys/class/power_supply/*/capacity），无则返回 -1
-func readUPS() int {
-	paths, _ := filepath.Glob("/sys/class/power_supply/*/capacity")
-	for _, p := range paths {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		v, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if err != nil || v < 0 || v > 100 {
-			continue
-		}
-		return v
+// readUPS 检测 UPS 并读取电量百分比。飞牛的 UPS 管理基于 NUT（Network UPS Tools），
+// USB HID UPS 一般不会在 /sys/class/power_supply 下注册设备，所以优先问 upsc，
+// 读不到时再退回内核电源设备。返回 false / -1 表示未接 UPS。
+func readUPS() (bool, int) {
+	if connected, pct := readUPSNut(); connected {
+		return true, pct
 	}
-	return -1
+	if pct, ok := readUPSSysfs(); ok {
+		return true, pct
+	}
+	return false, -1
+}
+
+// upscPath 查找 upsc：先走 PATH，服务环境 PATH 精简时按常见安装位置兜底
+func upscPath() string {
+	if p, err := exec.LookPath("upsc"); err == nil {
+		return p
+	}
+	for _, p := range []string{"/usr/bin/upsc", "/usr/sbin/upsc", "/bin/upsc", "/sbin/upsc", "/usr/local/bin/upsc"} {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+// runUPS 执行 upsc 并返回标准输出；2 秒超时，避免 upsd 无响应时拖住采样
+func runUPS(bin string, args ...string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, args...).Output()
+	if err != nil {
+		return "", false
+	}
+	return string(out), true
+}
+
+// readUPSNut 通过 NUT 读取 UPS：upsc -l 列出 UPS，再逐个取变量。
+// 只有驱动仍在运行（upsc 能取到变量）才算已连接，避免 ups.conf 里的遗留条目误报。
+func readUPSNut() (bool, int) {
+	bin := upscPath()
+	if bin == "" {
+		return false, -1
+	}
+	list, ok := runUPS(bin, "-l")
+	if !ok {
+		return false, -1
+	}
+	connected := false
+	for _, name := range strings.Split(list, "\n") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		vars, ok := runUPS(bin, name)
+		if !ok {
+			continue
+		}
+		if v, ok := parseUPSCharge(vars); ok {
+			return true, v
+		}
+		connected = true
+	}
+	return connected, -1
+}
+
+// parseUPSCharge 从 upsc 的「key: value」输出里取 battery.charge 百分比
+func parseUPSCharge(vars string) (int, bool) {
+	for _, line := range strings.Split(vars, "\n") {
+		key, val, ok := strings.Cut(line, ":")
+		if !ok || strings.TrimSpace(key) != "battery.charge" {
+			continue
+		}
+		f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+		if err != nil || f < 0 {
+			return 0, false
+		}
+		return clampInt(int(math.Round(f)), 0, 100), true
+	}
+	return 0, false
+}
+
+// readUPSSysfs 读取内核注册的 UPS / 电池电量。优先 type=UPS，
+// 外设（键鼠）的 Device 电池跳过，避免把无线外设当成 UPS。
+func readUPSSysfs() (int, bool) {
+	for _, want := range []string{"UPS", "Battery"} {
+		dirs, _ := filepath.Glob("/sys/class/power_supply/*")
+		for _, dir := range dirs {
+			if readSysFS(filepath.Join(dir, "type")) != want {
+				continue
+			}
+			if want == "Battery" && readSysFS(filepath.Join(dir, "scope")) == "Device" {
+				continue
+			}
+			if pct, ok := readUPSCapacity(dir); ok {
+				return pct, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// readUPSCapacity 读电量：优先 capacity，缺失时按 energy / charge 的 now/full 折算
+func readUPSCapacity(dir string) (int, bool) {
+	if raw := readSysFS(filepath.Join(dir, "capacity")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 && v <= 100 {
+			return v, true
+		}
+	}
+	for _, p := range [][2]string{{"energy_now", "energy_full"}, {"charge_now", "charge_full"}} {
+		now, err1 := strconv.ParseFloat(readSysFS(filepath.Join(dir, p[0])), 64)
+		full, err2 := strconv.ParseFloat(readSysFS(filepath.Join(dir, p[1])), 64)
+		if err1 == nil && err2 == nil && full > 0 {
+			return clampInt(int(math.Round(now/full*100)), 0, 100), true
+		}
+	}
+	return -1, false
+}
+
+func readSysFS(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 // readMem 读 /proc/meminfo 的 MemTotal 与 MemAvailable（单位 KB -> MB）

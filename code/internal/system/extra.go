@@ -561,11 +561,14 @@ func appCenterServices() []ServiceStatus {
 
 // SocketTraffic 一条 TCP 连接的内核累计字节数（来自 ss -tinp）
 type SocketTraffic struct {
-	Key     string // 本机地址|远端地址|PID，用于前后两次采样配对
-	Process string // 进程名
-	PID     int
-	Sent    uint64 // 该连接累计发送字节
-	Recv    uint64 // 该连接累计接收字节
+	Key       string // 本机地址|远端地址|PID，用于前后两次采样配对
+	Process   string // 进程名
+	PID       int
+	LocalPort int    // 本机端口，用于判断这条连接是入站还是主动外连
+	PeerIP    string // 远端 IP（已去掉端口与 IPv6 zone）
+	PeerPort  int    // 远端端口
+	Sent      uint64 // 该连接累计发送字节
+	Recv      uint64 // 该连接累计接收字节
 }
 
 var (
@@ -611,14 +614,47 @@ func TrafficSockets() ([]SocketTraffic, bool) {
 		if pid <= 0 {
 			continue
 		}
+		_, local := splitHostPort(f[3])
+		peer, pport := splitHostPort(f[4])
+		if z := strings.IndexByte(peer, '%'); z > 0 {
+			peer = peer[:z]
+		}
+		if peer == "*" {
+			peer = ""
+		}
 		list = append(list, SocketTraffic{
-			Key:     f[3] + "|" + f[4] + "|" + strconv.Itoa(pid),
-			Process: name,
-			PID:     pid,
+			Key:       f[3] + "|" + f[4] + "|" + strconv.Itoa(pid),
+			Process:   name,
+			PID:       pid,
+			LocalPort: local,
+			PeerIP:    peer,
+			PeerPort:  pport,
 		})
 		cur = len(list) - 1
 	}
 	return list, true
+}
+
+// ListenPortSet 返回当前处于 LISTEN 的本地 TCP 端口集合，用于区分入站与主动外连。
+// 第二个返回值 false 表示读不到监听列表（此时调用方按端口大小兜底）。
+func ListenPortSet() (map[int]bool, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := runCmd(ctx, "ss", "-lntH")
+	if err != nil && strings.TrimSpace(out) == "" {
+		return nil, false
+	}
+	res := make(map[int]bool, 16)
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[0] != "LISTEN" {
+			continue
+		}
+		if _, p := splitHostPort(f[3]); p > 0 {
+			res[p] = true
+		}
+	}
+	return res, true
 }
 
 // runCmd 执行外部命令并返回合并输出（退出码非 0 时同时返回错误）。

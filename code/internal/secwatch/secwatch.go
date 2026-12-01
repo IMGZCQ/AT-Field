@@ -547,7 +547,9 @@ func scanFail2Ban() (bool, int, []string) {
 	return true, banned, list
 }
 
-// scanSMART 用 smartctl 检查各硬盘健康状态（最多 8 块）
+// scanSMART 用 smartctl 检查各硬盘健康状态（最多 8 块）。
+// 一律带 -n standby：休眠中的盘只读一次电源状态就退出，唔会转盘；
+// standby 的盘计为「未检查」并保持休眠，等用户主动查看硬盘健康时再查。
 func scanSMART() (int, int) {
 	out, ok := run(4*time.Second, "smartctl", "--scan")
 	if !ok {
@@ -562,8 +564,12 @@ func scanSMART() (int, int) {
 		if checked >= 8 {
 			break
 		}
-		res, ok := runAny(6*time.Second, "smartctl", "-H", f[0])
+		res, ok := runAny(6*time.Second, "smartctl", "-n", "standby", "-H", f[0])
 		if !ok || strings.TrimSpace(res) == "" {
+			continue
+		}
+		// 盘处于休眠：smartctl 直接退出（码 2），下面唔计检查、唔计失败，亦唔会转盘
+		if strings.Contains(res, "STANDBY") || strings.Contains(res, "exit(2)") {
 			continue
 		}
 		checked++

@@ -50,7 +50,7 @@ func main() {
 	defer coll.Close()
 	coll.Start()
 
-	// 进程级流量：每 3 秒读 ss 的 socket 累计字节做差分，分钟级聚合、每分钟落盘、保留 7 天
+	// 进程级流量：每 5 秒读 ss 的 socket 累计字节做差分，分钟级聚合、每分钟落盘
 	procs, err := metrics.OpenProcTraffic(config.DataDir())
 	if err != nil {
 		log.Printf("初始化进程流量统计失败（明细功能将不可用）: %v", err)
@@ -91,6 +91,21 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// 每 30 分钟把空闲堆页归还系统：GC 回收后 Go 不会立刻退还内存，
+	// 定时归还一次可让面板里的 RSS 回落，不影响任何活跃数据。
+	go func() {
+		t := time.NewTicker(30 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				debug.FreeOSMemory()
+			}
+		}
+	}()
 
 	api.Version = Version
 	handler := api.New(st, coll, au, sec, evaluator, web, frontend.Dist(), config.BasePath())

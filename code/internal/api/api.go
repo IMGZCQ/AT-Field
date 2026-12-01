@@ -71,6 +71,7 @@ type Overview struct {
 	TempC            float64 `json:"tempC"`
 	DiskTempC        float64 `json:"diskTempC"`
 	LoggedInUsers    int     `json:"loggedInUsers"`
+	UPSConnected     bool    `json:"upsConnected"`
 	UPSBattery       int     `json:"upsBattery"`
 
 	DiskVolumes []system.Volume `json:"diskVolumes"`
@@ -111,6 +112,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health/history", s.handleHistory)
 	s.mux.HandleFunc("GET /api/net", s.handleNet)
 	s.mux.HandleFunc("GET /api/net/proctraffic", s.handleProcTraffic)
+	s.mux.HandleFunc("GET /api/net/procpeers", s.handleProcPeers)
 	s.mux.HandleFunc("GET /api/ipinfo", s.handleIPInfo)
 	s.mux.HandleFunc("POST /api/ip/ban", s.handleIPBan)
 	s.mux.HandleFunc("POST /api/ip/unban", s.handleIPUnban)
@@ -263,6 +265,7 @@ func (s *Server) buildOverview() Overview {
 		TempC:            m.TempC,
 		DiskTempC:        m.DiskTempC,
 		LoggedInUsers:    m.LoggedInUsers,
+		UPSConnected:     m.UPSConnected,
 		UPSBattery:       m.UPSBattery,
 		DiskVolumes:      m.DiskVolumes,
 		Sec:              sec,
@@ -456,6 +459,73 @@ func (s *Server) handleProcTraffic(w http.ResponseWriter, r *http.Request) {
 		"hostTx":     hostTx,
 		"updatedAt":  updated,
 		"sampleSecs": 3,
+	})
+}
+
+// procPeerIP 进程的一个对端 IP 及归属地
+type procPeerIP struct {
+	IP       string `json:"ip"`
+	Inbound  bool   `json:"inbound"` // true=对方连入（来源），false=进程主动连出（目标）
+	Rx       int64  `json:"rx"`
+	Tx       int64  `json:"tx"`
+	Country  string `json:"country"`
+	Code     string `json:"code"`
+	Region   string `json:"region"`
+	City     string `json:"city"`
+	ISP      string `json:"isp"`
+	AS       string `json:"as,omitempty"`
+	Approx   bool   `json:"approx,omitempty"`
+	Internal bool   `json:"internal"`
+}
+
+// handleProcPeers 返回某个进程在所选时限内的对端 IP Top 10，用于进程明细展开。
+func (s *Server) handleProcPeers(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.URL.Query().Get("proc"))
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "缺少 proc 参数")
+		return
+	}
+	win := netWindow(r)
+	ips := []procPeerIP{}
+	var total, from int64
+	if s.proc != nil {
+		list, sum, oldest := s.proc.Peers(name, win, 40)
+		total, from = sum, oldest
+		showPrivate := s.store.Config().ShowPrivate
+		for _, it := range list {
+			if len(ips) >= 10 {
+				break
+			}
+			if !showPrivate && geo.IsPrivate(it.IP) {
+				continue
+			}
+			ips = append(ips, procPeerIP{IP: it.IP, Inbound: it.Inbound, Rx: it.Rx, Tx: it.Tx})
+		}
+		var wg sync.WaitGroup
+		for i := range ips {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				info := s.geoip.Lookup(ips[i].IP)
+				ips[i].Internal = info.Private
+				ips[i].Country = info.Country
+				ips[i].Code = info.Code
+				ips[i].Region = info.Region
+				ips[i].City = info.City
+				ips[i].ISP = info.ISP
+				ips[i].AS = info.AS
+				ips[i].Approx = info.Approx
+			}(i)
+		}
+		wg.Wait()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"proc":          name,
+		"ips":           ips,
+		"total":         total,
+		"from":          from,
+		"partial":       win > metrics.ProcPeerRetention,
+		"retentionDays": metrics.ProcPeerRetentionDays,
 	})
 }
 

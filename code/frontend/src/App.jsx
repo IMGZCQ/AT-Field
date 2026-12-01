@@ -1554,6 +1554,11 @@ function Network({ data }) {
   const [procLoading, setProcLoading] = useState(false)
   const [procErr, setProcErr] = useState('')
   const [procTick, setProcTick] = useState(0)
+  // 展开某个进程时，按需拉取它的对端 IP Top
+  const [peerProc, setPeerProc] = useState('')
+  const [peerData, setPeerData] = useState(null)
+  const [peerLoading, setPeerLoading] = useState(false)
+  const [peerErr, setPeerErr] = useState('')
   const [zoomChart, setZoomChart] = useState('')
   const [connList, setConnList] = useState([])
   const [connLoading, setConnLoading] = useState(false)
@@ -1613,6 +1618,18 @@ function Network({ data }) {
     const t = setInterval(load, 5000)
     return () => { alive = false; clearInterval(t) }
   }, [procOpen, range, procTick])
+
+  useEffect(() => {
+    if (!procOpen || !peerProc) { setPeerData(null); return undefined }
+    let alive = true
+    setPeerLoading(true)
+    setPeerErr('')
+    api.procPeers(peerProc, range)
+      .then((r) => { if (alive) setPeerData(r) })
+      .catch((e) => { if (alive) setPeerErr(e.message) })
+      .finally(() => { if (alive) setPeerLoading(false) })
+    return () => { alive = false }
+  }, [procOpen, peerProc, range, procTick])
 
   useEffect(() => {
     let alive = true
@@ -2162,7 +2179,7 @@ function Network({ data }) {
         </div>
       )}
       {procOpen && (
-        <div className="pay-mask" onClick={() => setProcOpen(false)}>
+        <div className="pay-mask" onClick={() => { setProcOpen(false); setPeerProc('') }}>
           <div
             className="conn-dialog proc-dialog"
             role="dialog"
@@ -2176,7 +2193,7 @@ function Network({ data }) {
                 <button type="button" className="btn btn-mini" disabled={procLoading} onClick={() => setProcTick((x) => x + 1)}>
                   {procLoading ? '刷新中…' : '刷新'}
                 </button>
-                <button type="button" className="btn btn-mini" onClick={() => setProcOpen(false)}>关闭</button>
+                <button type="button" className="btn btn-mini" onClick={() => { setProcOpen(false); setPeerProc('') }}>关闭</button>
               </span>
             </div>
             <div className="conn-tools">
@@ -2197,24 +2214,74 @@ function Network({ data }) {
               ) : (
                 procRows.map((p) => {
                   const share = procTotal > 0 ? Math.round(((p.rx + p.tx) / procTotal) * 100) : 0
+                  const open = peerProc === p.name
+                  const mine = peerData?.proc === p.name ? peerData : null
+                  const procBytes = p.rx + p.tx
                   return (
-                    <div className="proc-grid proc-row" key={p.name}>
-                      <span className="ellipsis" title={p.pid ? `${p.name} (PID ${p.pid})` : p.name}>
-                        {p.name}{p.pid ? <em className="conn-pid">#{p.pid}</em> : null}
-                      </span>
-                      <span className="proc-num">{fmtTraffic(p.rx)}</span>
-                      <span className="proc-num">{fmtTraffic(p.tx)}</span>
-                      <span className="proc-share">
-                        <span className="proc-bar"><i style={{ width: `${Math.max(2, share)}%` }} /></span>
-                        <em>{share}%</em>
-                      </span>
+                    <div className="proc-entry" key={p.name}>
+                      <div
+                        className={`proc-grid proc-row proc-row-click${open ? ' open' : ''}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={open}
+                        onClick={() => setPeerProc(open ? '' : p.name)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setPeerProc(open ? '' : p.name) }
+                        }}
+                      >
+                        <span className="ellipsis" title={p.pid ? `${p.name} (PID ${p.pid})` : p.name}>
+                          {p.name}{p.pid ? <em className="conn-pid">#{p.pid}</em> : null}
+                          <em className="proc-caret">{open ? '⌄' : '›'}</em>
+                        </span>
+                        <span className="proc-num">{fmtTraffic(p.rx)}</span>
+                        <span className="proc-num">{fmtTraffic(p.tx)}</span>
+                        <span className="proc-share">
+                          <span className="proc-bar"><i style={{ width: `${Math.max(2, share)}%` }} /></span>
+                          <em>{share}%</em>
+                        </span>
+                      </div>
+                      {open && (
+                        <div className="proc-peer-box">
+                          {!mine && peerLoading && <div className="proc-peer-empty">读取中…</div>}
+                          {!mine && peerErr && <div className="proc-peer-empty">{peerErr}</div>}
+                          {mine && mine.ips?.length > 0 && (
+                            <>
+                              <div className="peer-head">
+                                <span>对端 IP</span><span className="proc-num">下行</span><span className="proc-num">上行</span><span>占本进程</span>
+                              </div>
+                              {mine.ips.map((it) => {
+                                const ps = procBytes > 0 ? Math.round(((it.rx + it.tx) / procBytes) * 100) : 0
+                                return (
+                                  <div className="peer-item" key={`${it.inbound ? 'i' : 'o'}-${it.ip}`}>
+                                    <span className="peer-ip mono ellipsis" title={it.ip}>
+                                      {it.ip}
+                                      <em className={`peer-tag ${it.inbound ? 'in' : 'out'}`}>{it.inbound ? '来源' : '目标'}</em>
+                                    </span>
+                                    <span className="proc-num">{fmtTraffic(it.rx)}</span>
+                                    <span className="proc-num">{fmtTraffic(it.tx)}</span>
+                                    <span className="peer-share">{ps}%</span>
+                                    <span className="peer-geo ellipsis" title={geoLabelText(it)}>{geoLabelText(it)}</span>
+                                  </div>
+                                )
+                              })}
+                              <p className="proc-peer-note">
+                                对端明细按小时聚合，保留 {mine.retentionDays} 天{mine.from ? `（自 ${fmtTime(mine.from)} 起累积）` : ''}；
+                                每进程每小时最多保留 20 个对端 IP。「来源」为对方连入，「目标」为本进程主动连出。
+                              </p>
+                            </>
+                          )}
+                          {mine && !(mine.ips?.length > 0) && (
+                            <div className="proc-peer-empty">该进程在所选时限内没有可归因的对端连接（仅统计 TCP）。</div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )
                 })
               )}
             </div>
             <p className="conn-tip">
-              数据来自内核 TCP socket 的累计字节（ss），每 3 秒差分一次，因此只覆盖 TCP：UDP 流量（如 DNS、QUIC）与存活短于 3 秒的连接不计入，
+              数据来自内核 TCP socket 的累计字节（ss），每 5 秒差分一次，因此只覆盖 TCP：UDP 流量（如 DNS、QUIC）与存活短于 5 秒的连接不计入，
               同名进程会合并为一行。已归因合计通常小于上面的全机总量，两者不可直接相加或抵扣。
             </p>
           </div>
@@ -2354,7 +2421,7 @@ function Health({ data, history, range, onRange }) {
           <div><span>CPU 温度</span><b>{data.tempC > 0 ? `${data.tempC.toFixed(1)} ℃` : '—'}</b></div>
           <div><span>硬盘温度</span><b>{data.diskTempC > 0 ? `${data.diskTempC.toFixed(1)} ℃` : '—'}</b></div>
           <div><span>在线用户</span><b>{data.loggedInUsers} 人</b></div>
-          <div><span>UPS 电量</span><b>{data.upsBattery >= 0 ? `${data.upsBattery}%` : '未接 UPS'}</b></div>
+          <div><span>UPS 电量</span><b>{data.upsConnected ? (data.upsBattery >= 0 ? `${data.upsBattery}%` : '已连接（电量未知）') : '未接 UPS'}</b></div>
         </div>
       </section>
       <section className="panel">
@@ -3164,7 +3231,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
           <div><span>CPU 温度</span><b>{data.tempC > 0 ? `${data.tempC.toFixed(1)} ℃` : '—'}</b></div>
           <div><span>硬盘温度</span><b>{data.diskTempC > 0 ? `${data.diskTempC.toFixed(1)} ℃` : '—'}</b></div>
           <div><span>在线用户</span><b>{data.loggedInUsers} 人</b></div>
-          <div><span>UPS 电量</span><b>{data.upsBattery >= 0 ? `${data.upsBattery}%` : '未接 UPS'}</b></div>
+          <div><span>UPS 电量</span><b>{data.upsConnected ? (data.upsBattery >= 0 ? `${data.upsBattery}%` : '已连接（电量未知）') : '未接 UPS'}</b></div>
           <div><span>活动连接</span><b>{data.establishedConns} 个</b></div>
         </div>
       </section>
