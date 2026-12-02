@@ -1622,13 +1622,18 @@ function Network({ data }) {
   useEffect(() => {
     if (!procOpen || !peerProc) { setPeerData(null); return undefined }
     let alive = true
-    setPeerLoading(true)
+    // 与上方进程行同步每 5 秒刷新；只有首次加载显示「读取中」，避免定时刷新时闪动。
+    const load = (showLoading) => {
+      if (showLoading) setPeerLoading(true)
+      api.procPeers(peerProc, range)
+        .then((r) => { if (alive) setPeerData(r) })
+        .catch((e) => { if (alive) setPeerErr(e.message) })
+        .finally(() => { if (alive && showLoading) setPeerLoading(false) })
+    }
     setPeerErr('')
-    api.procPeers(peerProc, range)
-      .then((r) => { if (alive) setPeerData(r) })
-      .catch((e) => { if (alive) setPeerErr(e.message) })
-      .finally(() => { if (alive) setPeerLoading(false) })
-    return () => { alive = false }
+    load(true)
+    const t = setInterval(() => load(false), 5000)
+    return () => { alive = false; clearInterval(t) }
   }, [procOpen, peerProc, range, procTick])
 
   useEffect(() => {
@@ -1644,9 +1649,12 @@ function Network({ data }) {
   const trafficRx = traffic.reduce((sum, it) => sum + (it.rx || 0), 0)
   const trafficTx = traffic.reduce((sum, it) => sum + (it.tx || 0), 0)
   const procRows = procData?.procs || []
-  const procTotal = procRows.reduce((sum, p) => sum + (p.rx || 0) + (p.tx || 0), 0)
+  // 合计与进程数由服务端按全量计算，列表只展示前 30 个；
+  // 若在前端合计展示行，超过 30 个进程时覆盖率与行占比都会被低估。
+  const procTotal = (procData?.procRx || 0) + (procData?.procTx || 0)
+  const procCount = procData?.procCount ?? procRows.length
   const hostTotal = (procData?.hostRx || 0) + (procData?.hostTx || 0)
-  const procCoverage = hostTotal > 0 ? Math.min(100, Math.round((procTotal / hostTotal) * 100)) : 0
+  const procCoverage = hostTotal > 0 ? Math.round((procTotal / hostTotal) * 100) : 0
   const conns = net?.connections || []
   const details = net?.connDetail || []
   const svcs = net?.services || []
@@ -1956,7 +1964,7 @@ function Network({ data }) {
             ))}
         </div>
         <p className="about-text" style={{ marginTop: 12, fontSize: 13 }}>
-          失败登录明细来自 lastb / journalctl（跟随右上角时限选择：{rangeText}，按次数排序，最多 10 条）；封禁名单优先来自 fail2ban，
+          失败登录明细来自 lastb / journalctl，并与本地保留 30 天的历史记录合并（跟随右上角时限选择：{rangeText}，按次数排序，最多 10 条）；封禁名单优先来自 fail2ban，
           未安装 fail2ban 时由本应用用 nft 独立封禁表拦截（封禁时长可选 1 小时 / 24 小时 / 一周 / 一年，到期由内核自动解封）。
           点击「查看归属」会把该 IP 发送至 ip-api.com 等多个公开归属地服务查询并缓存 24 小时（IPv6 另参考 zxinc 省级数据），内网地址仅本地判定、不会外发。
         </p>
@@ -2200,6 +2208,11 @@ function Network({ data }) {
               <span className="conn-count">
                 已归因 {fmtTraffic(procTotal)} / 全机 {fmtTraffic(hostTotal)}（{procCoverage}%）
               </span>
+              {procCount > procRows.length && (
+                <span className="conn-count">
+                  按流量显示前 {procRows.length} / {procCount} 个进程
+                </span>
+              )}
               <span className="conn-count">
                 {procData?.updatedAt ? `更新于 ${fmtTime(procData.updatedAt)}` : '等待首次采样'}
               </span>
@@ -2246,32 +2259,40 @@ function Network({ data }) {
                           {!mine && peerErr && <div className="proc-peer-empty">{peerErr}</div>}
                           {mine && mine.ips?.length > 0 && (
                             <>
+                              <p className="proc-peer-note">
+                                {mine.from && mine.covered === false
+                                  ? `对端明细仅自 ${fmtTime(mine.from)} 起有记录（保留 ${mine.retentionDays} 天），此前没有对端数据，因此对端合计会小于上方同窗口的进程总量；`
+                                  : '本窗口对端数据完整，对端合计应与上方进程总量一致（升级前的历史窗口可能因旧版裁剪而偏低）；'}
+                                {mine.count > mine.ips.filter((it) => !it.other).length ? `共 ${mine.count} 个对端，当前显示 ${mine.ips.filter((it) => !it.other).length} 个。` : ''}
+                                占比按上方同窗口的进程总量计算。近 25 小时按分钟、更早按整点小时聚合，每进程每小时最多单列 20 个 IP，其余按方向合并为「其他对端」，字节数不丢失。
+                              </p>
                               <div className="peer-head">
                                 <span>对端 IP</span><span className="proc-num">下行</span><span className="proc-num">上行</span><span>占本进程</span>
                               </div>
                               {mine.ips.map((it) => {
-                                const ps = procBytes > 0 ? Math.round(((it.rx + it.tx) / procBytes) * 100) : 0
+                                const ratio = procBytes > 0 ? (it.rx + it.tx) / procBytes : 0
+                                const ps = ratio > 0 && ratio < 0.005 ? '<1' : String(Math.round(ratio * 100))
                                 return (
                                   <div className="peer-item" key={`${it.inbound ? 'i' : 'o'}-${it.ip}`}>
-                                    <span className="peer-ip mono ellipsis" title={it.ip}>
-                                      {it.ip}
-                                      <em className={`peer-tag ${it.inbound ? 'in' : 'out'}`}>{it.inbound ? '来源' : '目标'}</em>
+                                    <span className="peer-ip mono ellipsis" title={it.other ? '未逐一列出的对端汇总' : it.ip}>
+                                      {it.other ? '其他对端' : it.ip}
+                                      <em className={`peer-tag ${it.other ? 'out' : it.inbound ? 'in' : 'out'}`}>{it.other ? '汇总' : it.inbound ? '来源' : '目标'}</em>
                                     </span>
                                     <span className="proc-num">{fmtTraffic(it.rx)}</span>
                                     <span className="proc-num">{fmtTraffic(it.tx)}</span>
                                     <span className="peer-share">{ps}%</span>
-                                    <span className="peer-geo ellipsis" title={geoLabelText(it)}>{geoLabelText(it)}</span>
+                                    <span className="peer-geo ellipsis" title={it.other ? '按方向合并，未保留单独 IP' : geoLabelText(it)}>{it.other ? '未逐一列出' : geoLabelText(it)}</span>
                                   </div>
                                 )
                               })}
-                              <p className="proc-peer-note">
-                                对端明细按小时聚合，保留 {mine.retentionDays} 天{mine.from ? `（自 ${fmtTime(mine.from)} 起累积）` : ''}；
-                                每进程每小时最多保留 20 个对端 IP。「来源」为对方连入，「目标」为本进程主动连出。
-                              </p>
                             </>
                           )}
                           {mine && !(mine.ips?.length > 0) && (
-                            <div className="proc-peer-empty">该进程在所选时限内没有可归因的对端连接（仅统计 TCP）。</div>
+                            <div className="proc-peer-empty">
+                              {mine.count > 0
+                                ? `该进程有 ${mine.count} 个对端，但均为内网地址，已按「显示内网」设置隐藏。`
+                                : '该进程在所选时限内没有可归因的对端连接（仅统计 TCP）。'}
+                            </div>
                           )}
                         </div>
                       )}
@@ -2282,7 +2303,7 @@ function Network({ data }) {
             </div>
             <p className="conn-tip">
               数据来自内核 TCP socket 的累计字节（ss），每 5 秒差分一次，因此只覆盖 TCP：UDP 流量（如 DNS、QUIC）与存活短于 5 秒的连接不计入，
-              同名进程会合并为一行。已归因合计通常小于上面的全机总量，两者不可直接相加或抵扣。
+              同名进程会合并为一行。全机总量只统计物理网卡（已排除 OVS 镜像、网桥、veth、隧道等重复计数），与进程合计口径不同，两者不可直接相加或抵扣。
             </p>
           </div>
         </div>

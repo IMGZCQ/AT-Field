@@ -397,15 +397,82 @@ func readLoadAvg() (float64, bool) {
 	return v, true
 }
 
-// readNetBytes 汇总 /proc/net/dev 中各物理网卡的收发字节数
+// readNetBytes 汇总 /proc/net/dev 中物理网卡的收发字节数。
+// 虚拟接口（OVS 镜像、Docker 网桥、veth、隧道）承载的是同一份流量的副本，
+// 全部累加会让「全机总量」成倍高于进程合计。
 func readNetBytes() (uint64, uint64, bool) {
 	raw, err := os.ReadFile("/proc/net/dev")
 	if err != nil {
 		return 0, 0, false
 	}
-	var rx, tx uint64
-	found := false
-	for _, line := range strings.Split(string(raw), "\n") {
+	return parseNetDev(string(raw))
+}
+
+// isVirtualIface 名字兜底规则：无 sysfs（非 Linux）或作为额外排除时使用。
+func isVirtualIface(name string) bool {
+	if strings.Contains(name, ".") { // VLAN 子接口，与父接口统计同一份流量
+		return true
+	}
+	for _, p := range []string{"veth", "docker", "br", "vmbr", "virbr", "vnet", "tun", "tap", "wg", "ifb", "ovs", "zt", "tailscale", "vlan"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return strings.HasSuffix(name, "-ovs")
+}
+
+// sysfsHas 判断 /sys/class/net/<name>/<item> 是否存在。
+func sysfsHas(name, item string) bool {
+	_, err := os.Stat("/sys/class/net/" + name + "/" + item)
+	return err == nil
+}
+
+// masterIsExclusive 判断 master 链接是否意味着该接口的流量已计入主接口。
+// bond / Linux bridge 需要排除；OVS 的 master 只是数据面占位（ovs-system），
+// 物理上联仍要统计，重复部分靠排除 *-ovs 内部口解决。
+func masterIsExclusive(master string) bool { return master != "" && master != "ovs-system" }
+
+// masterOf 返回 /sys/class/net/<name>/master 指向的主接口名，没有则返回空。
+func masterOf(name string) string {
+	p, err := os.Readlink("/sys/class/net/" + name + "/master")
+	if err != nil {
+		return ""
+	}
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		p = p[i+1:]
+	}
+	return p
+}
+
+// isPhysicalIface 判断接口是否应计入全机流量：
+//   - 被 bond / Linux bridge 收编的从接口不算（流量已计入主接口）；
+//   - OVS 物理上联（master=ovs-system）照常统计；
+//   - 名字规则排除 VLAN、`*-ovs`、网桥、veth、隧道等虚拟接口。
+//
+// sysfs 不可用（非 Linux）时只看名字规则。
+func isPhysicalIface(name string) bool {
+	if _, err := os.Stat("/sys/class/net/" + name); err == nil {
+		if masterIsExclusive(masterOf(name)) {
+			return false
+		}
+	}
+	return !isVirtualIface(name)
+}
+
+// hasMaster 判断接口是否已被 bridge / bond 收编（其流量已计入主接口）。
+func hasMaster(name string) bool { return sysfsHas(name, "master") }
+
+// parseNetDev 解析 /proc/net/dev，按三级口径选取接口，避免虚拟接口重复累计：
+//  1. 物理网卡（含 bond 主接口）；
+//  2. 若没有物理网卡，取未被收编的顶层接口（例如桥接作上联时的 br0）；
+//  3. 仍没有，则退回「除 lo 外全加」，保证特殊环境仍有读数。
+func parseNetDev(raw string) (uint64, uint64, bool) {
+	type ifaceStat struct {
+		name   string
+		rx, tx uint64
+	}
+	stats := make([]ifaceStat, 0, 8)
+	for _, line := range strings.Split(raw, "\n") {
 		i := strings.Index(line, ":")
 		if i < 0 {
 			continue
@@ -423,11 +490,32 @@ func readNetBytes() (uint64, uint64, bool) {
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		rx += r
-		tx += t
-		found = true
+		stats = append(stats, ifaceStat{name: iface, rx: r, tx: t})
 	}
-	return rx, tx, found
+	if len(stats) == 0 {
+		return 0, 0, false
+	}
+
+	sum := func(pick func(string) bool) (uint64, uint64, bool) {
+		var rx, tx uint64
+		found := false
+		for _, s := range stats {
+			if pick(s.name) {
+				rx += s.rx
+				tx += s.tx
+				found = true
+			}
+		}
+		return rx, tx, found
+	}
+	if rx, tx, ok := sum(isPhysicalIface); ok {
+		return rx, tx, true
+	}
+	if rx, tx, ok := sum(func(n string) bool { return !hasMaster(n) && !isVirtualIface(n) }); ok {
+		return rx, tx, true
+	}
+	rx, tx, _ := sum(func(string) bool { return true })
+	return rx, tx, true
 }
 
 // readDiskIO 汇总 /proc/diskstats 中物理磁盘的读写字节数

@@ -73,8 +73,10 @@ func main() {
 	evaluator := alert.New(au, st.Config, config.DataDir()+"/alert_state.json")
 	coll.SetOnSample(evaluator.Evaluate)
 
-	// 安全巡检：SSH 暴力破解、防火墙、fail2ban、SMART、SSH 配置，事件写入审计日志
-	sec := secwatch.NewWatcher(au)
+	// 安全巡检：SSH 暴力破解、防火墙、fail2ban、SMART、SSH 配置，事件写入审计日志。
+	// 失败登录明细同时按分钟落盘保留 30 天，系统日志轮转后仍可追溯。
+	sec := secwatch.NewWatcher(au, config.DataDir())
+	defer sec.Close()
 	sec.Start()
 
 	// Web 访问日志采集：增量跟随 nginx access.log，按小时聚合，保留 30 天

@@ -442,12 +442,28 @@ func (s *Server) SetProcTraffic(p *metrics.ProcTraffic) { s.proc = p }
 func (s *Server) handleProcTraffic(w http.ResponseWriter, r *http.Request) {
 	procs := []metrics.ProcTrafficPoint{}
 	var hostRx, hostTx int64
+	var procRx, procTx int64
+	var procCount int
 	var updated int64
+	// 进程与全机必须使用同一窗口：historyRange 对 1d/非法值回落 7d，
+	// 而 netWindow 回落 24h，直接混用会让覆盖率分母跨到别的区间。
+	win := netWindow(r)
 	if s.proc != nil {
-		procs = s.proc.Top(netWindow(r), 30)
+		// 先取全量算「已归因合计」与进程数，再截 Top30 用于展示：
+		// 若直接合计 Top30，超过 30 个进程时覆盖率与行占比都会被低估。
+		all := s.proc.Top(win, 0)
 		updated = s.proc.Updated()
+		procCount = len(all)
+		for _, p := range all {
+			procRx += p.Rx
+			procTx += p.Tx
+		}
+		if len(all) > 30 {
+			all = all[:30]
+		}
+		procs = all
 	}
-	n, step := historyRange(r)
+	n, step := 24, int(win/time.Second/24)
 	_, traffic := s.coll.NetSeries(n, step)
 	for _, p := range traffic {
 		hostRx += p.Rx
@@ -455,6 +471,9 @@ func (s *Server) handleProcTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"procs":      procs,
+		"procRx":     procRx,
+		"procTx":     procTx,
+		"procCount":  procCount,
 		"hostRx":     hostRx,
 		"hostTx":     hostTx,
 		"updatedAt":  updated,
@@ -476,6 +495,7 @@ type procPeerIP struct {
 	AS       string `json:"as,omitempty"`
 	Approx   bool   `json:"approx,omitempty"`
 	Internal bool   `json:"internal"`
+	Other    bool   `json:"other,omitempty"` // 未逐一列出的对端汇总（IP 为 *）
 }
 
 // handleProcPeers 返回某个进程在所选时限内的对端 IP Top 10，用于进程明细展开。
@@ -488,21 +508,33 @@ func (s *Server) handleProcPeers(w http.ResponseWriter, r *http.Request) {
 	win := netWindow(r)
 	ips := []procPeerIP{}
 	var total, from int64
+	count := 0
 	if s.proc != nil {
-		list, sum, oldest := s.proc.Peers(name, win, 40)
+		// 先取全量再按私网过滤、最后截 10：若先取 Top40 再过滤，
+		// 私网对端较多时公网 IP 会被挤出列表，界面甚至可能显示为空。
+		list, sum, oldest := s.proc.Peers(name, win, 0)
 		total, from = sum, oldest
+		for _, it := range list {
+			if it.IP != "*" {
+				count++ // 汇总项不算一个具体对端
+			}
+		}
 		showPrivate := s.store.Config().ShowPrivate
 		for _, it := range list {
 			if len(ips) >= 10 {
 				break
 			}
-			if !showPrivate && geo.IsPrivate(it.IP) {
+			other := it.IP == "*"
+			if !other && !showPrivate && geo.IsPrivate(it.IP) {
 				continue
 			}
-			ips = append(ips, procPeerIP{IP: it.IP, Inbound: it.Inbound, Rx: it.Rx, Tx: it.Tx})
+			ips = append(ips, procPeerIP{IP: it.IP, Inbound: it.Inbound, Rx: it.Rx, Tx: it.Tx, Other: other})
 		}
 		var wg sync.WaitGroup
 		for i := range ips {
+			if ips[i].Other {
+				continue // 汇总项没有具体 IP，不做归属地解析
+			}
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
@@ -519,12 +551,16 @@ func (s *Server) handleProcPeers(w http.ResponseWriter, r *http.Request) {
 		}
 		wg.Wait()
 	}
+	// covered 表示所选窗口已被对端数据完整覆盖；from 是全局最早的对端桶，
+	// 只有它晚于窗口起点时才说明窗口内缺数据，前端据此决定是否提示。
+	covered := from > 0 && from <= time.Now().Unix()-int64(win/time.Second)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"proc":          name,
 		"ips":           ips,
 		"total":         total,
+		"count":         count,
 		"from":          from,
-		"partial":       win > metrics.ProcPeerRetention,
+		"covered":       covered,
 		"retentionDays": metrics.ProcPeerRetentionDays,
 	})
 }

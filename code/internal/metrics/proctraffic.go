@@ -22,14 +22,12 @@ const (
 	procMinuteKeep     = 25 * time.Hour      // 分钟桶只留最近 25 小时，更早的合并为小时桶
 	procMaxLines       = 20000
 	procMaxGap         = 120             // 采样中断超过该秒数则丢弃旧快照，避免把缺口算进一分钟
-	procFlushEvery     = 5 * time.Minute // 分钟行攒够一批或到点才落盘，减少小写次数
-	procFlushBytes     = 8 * 1024        // 缓冲攒到该量就主动刷一次
 
-	// 对端 IP 明细按小时聚合，与进程明细同样保留 30 天。
+	// 对端 IP 明细与进程明细同粒度：近 25 小时按分钟聚合，更早按整点小时聚合，同样保留 30 天。
 	procPeerRetain   = 30 * 24 * time.Hour
-	procPeerTop      = 20  // 每小时每进程落盘保留的对端 IP 数
-	procPeerKeep     = 40  // 内存中每小时每进程的上限，跨分钟时裁剪
-	procPeerMaxLines = 900 // 小时行上限（30 天约 720 行），超过就重写裁剪
+	procPeerTop      = 20   // 小时桶中每进程保留的对端 IP 数
+	procPeerKeep     = 40   // 每分钟每进程的对端 IP 上限，跨分钟时裁剪
+	procPeerMaxLines = 5000 // 文件行上限（25 小时分钟行 + 30 天小时行），超过就重写裁剪
 )
 
 // ProcPeerRetention 对端 IP 明细的保留期（接口层用于判断是否只覆盖部分时限）
@@ -76,7 +74,8 @@ type procLine struct {
 // peerLine 落盘的一行：某小时内各进程的对端 IP 增量
 type peerLine struct {
 	TS int64                          `json:"ts"`
-	P  map[string]map[string][2]int64 `json:"p"` // 进程名 -> in|ip / out|ip -> [rx, tx]
+	M  bool                           `json:"m,omitempty"` // true=分钟行，false=旧版整点小时行
+	P  map[string]map[string][2]int64 `json:"p"`           // 进程名 -> in|ip / out|ip -> [rx, tx]
 }
 
 // ProcTraffic 按进程累计 TCP 流量
@@ -85,11 +84,10 @@ type ProcTraffic struct {
 	file *os.File
 	w    *bufio.Writer
 
-	peerPath    string
-	peerFile    *os.File
-	peerW       *bufio.Writer
-	peerLines   int
-	peerFlushAt time.Time
+	peerPath  string
+	peerFile  *os.File
+	peerW     *bufio.Writer
+	peerLines int
 
 	mu       sync.RWMutex
 	started  bool
@@ -101,12 +99,12 @@ type ProcTraffic struct {
 	hour     map[int64]map[string]*procAgg
 	lines    int
 	updated  int64
-	flushAt  time.Time
 
-	// 对端 IP：curPeer 为当前小时，跨小时后并入 peerHour 并落盘
+	// 对端 IP 与进程桶完全同构：curPeer 为当前分钟，跨分钟后并入 peerMinute，
+	// 超过 25 小时的分钟桶再合并进 peerHour，保证两个接口的时间口径一致
 	curPeer    map[string]map[string]*peerAgg
+	peerMinute map[int64]map[string]map[string]*peerAgg
 	peerHour   map[int64]map[string]map[string]*peerAgg
-	peerHourTS int64
 
 	listen   map[int]bool // 当前 LISTEN 端口，用于区分入站 / 主动外连
 	listenAt int64
@@ -121,16 +119,17 @@ func OpenProcTraffic(dir string) (*ProcTraffic, error) {
 		return nil, err
 	}
 	p := &ProcTraffic{
-		path:     filepath.Join(dir, "proc_traffic.jsonl"),
-		peerPath: filepath.Join(dir, "proc_peers.jsonl"),
-		snapshot: map[string][2]uint64{},
-		cur:      map[string]*procAgg{},
-		minute:   map[int64]map[string]*procAgg{},
-		hour:     map[int64]map[string]*procAgg{},
-		curPeer:  map[string]map[string]*peerAgg{},
-		peerHour: map[int64]map[string]map[string]*peerAgg{},
-		stop:     make(chan struct{}),
-		done:     make(chan struct{}),
+		path:       filepath.Join(dir, "proc_traffic.jsonl"),
+		peerPath:   filepath.Join(dir, "proc_peers.jsonl"),
+		snapshot:   map[string][2]uint64{},
+		cur:        map[string]*procAgg{},
+		minute:     map[int64]map[string]*procAgg{},
+		hour:       map[int64]map[string]*procAgg{},
+		curPeer:    map[string]map[string]*peerAgg{},
+		peerMinute: map[int64]map[string]map[string]*peerAgg{},
+		peerHour:   map[int64]map[string]map[string]*peerAgg{},
+		stop:       make(chan struct{}),
+		done:       make(chan struct{}),
 	}
 	p.load()
 	p.loadPeers()
@@ -141,13 +140,11 @@ func OpenProcTraffic(dir string) (*ProcTraffic, error) {
 	}
 	p.file = f
 	p.w = bufio.NewWriterSize(f, 32*1024)
-	p.flushAt = time.Now()
 
 	if pf, perr := os.OpenFile(p.peerPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); perr == nil {
 		p.peerFile = pf
 		p.peerW = bufio.NewWriterSize(pf, 8*1024)
 	}
-	p.peerFlushAt = time.Now()
 
 	p.curStart = time.Now().Unix() / 60 * 60
 	return p, nil
@@ -238,6 +235,8 @@ func (p *ProcTraffic) Top(window time.Duration, top int) []ProcTrafficPoint {
 		}
 		mergeBucket(agg, b)
 	}
+	// 当前这一分钟还没封盘，也计入，保证与对端明细同一时间窗口
+	mergeBucket(agg, p.cur)
 	p.mu.RUnlock()
 
 	out := make([]ProcTrafficPoint, 0, len(agg))
@@ -258,6 +257,7 @@ func (p *ProcTraffic) Top(window time.Duration, top int) []ProcTrafficPoint {
 
 // Peers 返回某个进程在窗口内的对端 IP Top，以及全部对端合计字节与最早可用时间。
 // 最早可用时间用于界面提示「明细只覆盖最近 N 天」。
+// 窗口与 Top 完全一致：先取分钟桶，再取更早的小时桶，最后加入当前分钟。
 func (p *ProcTraffic) Peers(name string, window time.Duration, top int) ([]ProcPeerPoint, int64, int64) {
 	now := time.Now().Unix()
 	start := now - int64(window/time.Second)
@@ -265,17 +265,26 @@ func (p *ProcTraffic) Peers(name string, window time.Duration, top int) ([]ProcP
 	agg := map[string]*peerAgg{}
 	var oldest int64
 	p.mu.RLock()
-	for h, procs := range p.peerHour {
-		if oldest == 0 || h < oldest {
-			oldest = h
+	for ts, procs := range p.peerMinute {
+		if oldest == 0 || ts < oldest {
+			oldest = ts
 		}
-		if h+3600 <= start {
+		if ts+60 <= start {
 			continue
 		}
 		mergePeerMap(agg, procs[name])
 	}
-	if p.peerHourTS > 0 && (oldest == 0 || p.peerHourTS < oldest) {
-		oldest = p.peerHourTS
+	// 分钟桶已覆盖最近 25 小时：更短的窗口只用分钟桶，避免混入整点小时造成口径不一致
+	if window > procMinuteKeep {
+		for h, procs := range p.peerHour {
+			if oldest == 0 || h < oldest {
+				oldest = h
+			}
+			if h+3600 <= start {
+				continue
+			}
+			mergePeerMap(agg, procs[name])
+		}
 	}
 	mergePeerMap(agg, p.curPeer[name])
 	p.mu.RUnlock()
@@ -370,17 +379,10 @@ func (p *ProcTraffic) sample() {
 	p.mu.Unlock()
 }
 
-// rollLocked 跨分钟时把上一分钟存档并落盘（调用方需持有锁）
+// rollLocked 跨分钟时把上一分钟存档并落盘（调用方需持有锁）。
+// 进程与对端使用同一个分钟边界，保证两个接口统计的窗口完全一致。
 func (p *ProcTraffic) rollLocked(now int64) {
 	m := now - now%60
-	// 对端明细按小时滚动：跨小时先把上一小时并入内存桶并写一行
-	h := now - now%3600
-	if p.peerHourTS == 0 {
-		p.peerHourTS = h
-	} else if h > p.peerHourTS {
-		p.flushPeerHourLocked()
-		p.peerHourTS = h
-	}
 	p.trimPeersLocked()
 
 	if p.curStart == 0 {
@@ -391,10 +393,26 @@ func (p *ProcTraffic) rollLocked(now int64) {
 		return
 	}
 	if len(p.cur) > 0 {
-		p.minute[p.curStart] = p.cur
+		// 同一分钟可能已有重启前写入的数据（启动时从文件加载），
+		// 两段互不重叠，必须累加而不是覆盖，否则前半分钟流量会丢。
+		if dst := p.minute[p.curStart]; dst != nil {
+			mergeBucket(dst, p.cur)
+		} else {
+			p.minute[p.curStart] = p.cur
+		}
 		p.appendLineLocked(p.curStart, p.cur)
 	}
+	if len(p.curPeer) > 0 {
+		dst := p.peerMinute[p.curStart]
+		if dst == nil {
+			dst = map[string]map[string]*peerAgg{}
+			p.peerMinute[p.curStart] = dst
+		}
+		mergePeers(dst, p.curPeer)
+		p.appendPeerLineLocked(p.curStart, p.curPeer)
+	}
 	p.cur = map[string]*procAgg{}
+	p.curPeer = map[string]map[string]*peerAgg{}
 	p.curStart = m
 	p.pruneLocked(now)
 }
@@ -433,23 +451,16 @@ func (p *ProcTraffic) isInbound(local, peer int) bool {
 	return peer > local
 }
 
-// flushPeerHourLocked 把当前小时的对端明细并入内存桶并落盘一行
-func (p *ProcTraffic) flushPeerHourLocked() {
-	if len(p.curPeer) == 0 {
-		return
+// trimPeerHourProcs 把小时桶中每进程的对端数裁到上限，避免 30 天数据撑爆内存
+func trimPeerHourProcs(procs map[string]map[string]*peerAgg) {
+	for proc, m := range procs {
+		if len(m) > procPeerTop {
+			procs[proc] = topPeerMap(m, procPeerTop)
+		}
 	}
-	snap := trimPeerProcs(p.curPeer, procPeerTop)
-	dst := p.peerHour[p.peerHourTS]
-	if dst == nil {
-		dst = map[string]map[string]*peerAgg{}
-		p.peerHour[p.peerHourTS] = dst
-	}
-	mergePeers(dst, snap)
-	p.appendPeerLineLocked(p.peerHourTS, snap)
-	p.curPeer = map[string]map[string]*peerAgg{}
 }
 
-// trimPeersLocked 把当前小时每进程的对端数裁到上限，避免大量唯一 IP 撑爆内存
+// trimPeersLocked 把当前分钟每进程的对端数裁到上限，避免大量唯一 IP 撑爆内存
 func (p *ProcTraffic) trimPeersLocked() {
 	for proc, m := range p.curPeer {
 		if len(m) <= procPeerKeep {
@@ -459,12 +470,12 @@ func (p *ProcTraffic) trimPeersLocked() {
 	}
 }
 
-// appendPeerLineLocked 写入一小时的对端明细（每小时每进程最多 procPeerTop 个 IP）
+// appendPeerLineLocked 写入一分钟的对端明细（每分钟每进程最多 procPeerKeep 个 IP）
 func (p *ProcTraffic) appendPeerLineLocked(ts int64, procs map[string]map[string]*peerAgg) {
 	if p.peerW == nil || len(procs) == 0 {
 		return
 	}
-	rec := peerLine{TS: ts, P: make(map[string]map[string][2]int64, len(procs))}
+	rec := peerLine{TS: ts, M: true, P: make(map[string]map[string][2]int64, len(procs))}
 	for proc, m := range procs {
 		if len(m) == 0 {
 			continue
@@ -491,10 +502,8 @@ func (p *ProcTraffic) appendPeerLineLocked(ts int64, procs map[string]map[string
 		return
 	}
 	p.peerLines++
-	if time.Since(p.peerFlushAt) >= procFlushEvery {
-		_ = p.peerW.Flush()
-		p.peerFlushAt = time.Now()
-	}
+	// 每分钟收盘立即落盘：异常退出最多丢当前这一分钟。
+	_ = p.peerW.Flush()
 	if p.peerLines > procPeerMaxLines {
 		p.rewritePeersLocked()
 	}
@@ -511,11 +520,10 @@ func (p *ProcTraffic) rewritePeersLocked() {
 	if nf, err := os.OpenFile(p.peerPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
 		p.peerFile = nf
 		p.peerW = bufio.NewWriterSize(nf, 8*1024)
-		p.peerFlushAt = time.Now()
 	}
 }
 
-// writePeerFileLocked 把内存中的小时桶原子写回文件（不含当前小时）
+// writePeerFileLocked 把内存中的分钟桶与小时桶原子写回文件（不含当前分钟）
 func (p *ProcTraffic) writePeerFileLocked() {
 	tmp := p.peerPath + ".tmp"
 	f, err := os.Create(tmp)
@@ -523,36 +531,40 @@ func (p *ProcTraffic) writePeerFileLocked() {
 		return
 	}
 	w := bufio.NewWriter(f)
-	for ts, procs := range p.peerHour {
-		if len(procs) == 0 {
-			continue
-		}
-		rec := peerLine{TS: ts, P: make(map[string]map[string][2]int64, len(procs))}
-		for proc, m := range procs {
-			pm := make(map[string][2]int64, len(m))
-			for k, a := range m {
-				if a.rx == 0 && a.tx == 0 {
-					continue
+	write := func(buckets map[int64]map[string]map[string]*peerAgg, minute bool) {
+		for ts, procs := range buckets {
+			if len(procs) == 0 {
+				continue
+			}
+			rec := peerLine{TS: ts, M: minute, P: make(map[string]map[string][2]int64, len(procs))}
+			for proc, m := range procs {
+				pm := make(map[string][2]int64, len(m))
+				for k, a := range m {
+					if a.rx == 0 && a.tx == 0 {
+						continue
+					}
+					pm[k] = [2]int64{a.rx, a.tx}
 				}
-				pm[k] = [2]int64{a.rx, a.tx}
+				if len(pm) > 0 {
+					rec.P[proc] = pm
+				}
 			}
-			if len(pm) > 0 {
-				rec.P[proc] = pm
+			if len(rec.P) == 0 {
+				continue
 			}
+			raw, err := json.Marshal(rec)
+			if err != nil {
+				continue
+			}
+			_, _ = w.Write(append(raw, '\n'))
 		}
-		if len(rec.P) == 0 {
-			continue
-		}
-		raw, err := json.Marshal(rec)
-		if err != nil {
-			continue
-		}
-		_, _ = w.Write(append(raw, '\n'))
 	}
+	write(p.peerHour, false)
+	write(p.peerMinute, true)
 	_ = w.Flush()
 	_ = f.Close()
 	_ = os.Rename(tmp, filepath.Clean(p.peerPath))
-	p.peerLines = len(p.peerHour)
+	p.peerLines = len(p.peerHour) + len(p.peerMinute)
 }
 
 // closeMinute 退出前把当前不足一分钟的数据也写下去，避免丢最后一段
@@ -560,22 +572,25 @@ func (p *ProcTraffic) closeMinute() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.cur) > 0 {
-		p.minute[p.curStart] = p.cur
+		if dst := p.minute[p.curStart]; dst != nil {
+			mergeBucket(dst, p.cur)
+		} else {
+			p.minute[p.curStart] = p.cur
+		}
 		p.appendLineLocked(p.curStart, p.cur)
 		p.cur = map[string]*procAgg{}
 	}
 	if len(p.curPeer) > 0 {
-		if p.peerHourTS == 0 {
-			p.peerHourTS = time.Now().Unix() - time.Now().Unix()%3600
+		if p.curStart == 0 {
+			p.curStart = time.Now().Unix() - time.Now().Unix()%60
 		}
-		snap := trimPeerProcs(p.curPeer, procPeerTop)
-		dst := p.peerHour[p.peerHourTS]
+		dst := p.peerMinute[p.curStart]
 		if dst == nil {
 			dst = map[string]map[string]*peerAgg{}
-			p.peerHour[p.peerHourTS] = dst
+			p.peerMinute[p.curStart] = dst
 		}
-		mergePeers(dst, snap)
-		p.appendPeerLineLocked(p.peerHourTS, snap)
+		mergePeers(dst, p.curPeer)
+		p.appendPeerLineLocked(p.curStart, p.curPeer)
 		p.curPeer = map[string]map[string]*peerAgg{}
 	}
 	if p.w != nil {
@@ -603,12 +618,26 @@ func (p *ProcTraffic) pruneLocked(now int64) {
 		mergeBucket(dst, bucket)
 		delete(p.minute, ts)
 	}
+	// 对端分钟桶同样并进小时桶，与进程保持同一套窗口
+	for ts, procs := range p.peerMinute {
+		if ts >= mCut {
+			continue
+		}
+		h := ts - ts%3600
+		dst := p.peerHour[h]
+		if dst == nil {
+			dst = map[string]map[string]*peerAgg{}
+			p.peerHour[h] = dst
+		}
+		mergePeers(dst, procs)
+		trimPeerHourProcs(dst)
+		delete(p.peerMinute, ts)
+	}
 	for h := range p.hour {
 		if h < cut {
 			delete(p.hour, h)
 		}
 	}
-	// 当前小时仍在 curPeer 中，peerHour 只存已封盘的小时
 	for h := range p.peerHour {
 		if h < cut {
 			delete(p.peerHour, h)
@@ -639,11 +668,8 @@ func (p *ProcTraffic) appendLineLocked(ts int64, bucket map[string]*procAgg) {
 		return
 	}
 	p.lines++
-	// 定量或定时刷一次：分钟行只有几百字节，每分钟都 flush 属于无谓的小写
-	if p.w.Buffered() >= procFlushBytes || time.Since(p.flushAt) >= procFlushEvery {
-		_ = p.w.Flush()
-		p.flushAt = time.Now()
-	}
+	// 每分钟收盘立即落盘：异常退出最多丢当前这一分钟，一条小写入的代价可忽略。
+	_ = p.w.Flush()
 	if p.lines > procMaxLines {
 		p.rewriteLocked()
 	}
@@ -658,7 +684,6 @@ func (p *ProcTraffic) rewriteLocked() {
 	if nf, err := os.OpenFile(p.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
 		p.file = nf
 		p.w = bufio.NewWriterSize(nf, 32*1024)
-		p.flushAt = time.Now()
 	} else {
 		p.file = nil
 		p.w = nil
@@ -714,8 +739,11 @@ func (p *ProcTraffic) load() {
 
 	now := time.Now().Unix()
 	cut := now - int64(procRetain/time.Second)
-	mCut := now - int64(24*time.Hour/time.Second)
+	// 与运行期裁剪保持一致：分钟桶统一保留 25 小时，重启后同一窗口的
+	// 进程/对端数字不会因为加载阶段提前折算成整点而出现微小跳变。
+	mCut := now - int64(procMinuteKeep/time.Second)
 	dropped := false
+	dup := false
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -750,17 +778,25 @@ func (p *ProcTraffic) load() {
 				p.hour[h] = dst
 			}
 			mergeBucket(dst, bucket)
+		} else if dst := p.minute[rec.TS]; dst != nil {
+			// 重启落在同一分钟会产生两行互不重叠的增量，加载时累加合并；
+			// 标记 dup 以便启动后重写文件，把历史重复行也一次性收敛。
+			mergeBucket(dst, bucket)
+			dup = true
 		} else {
 			p.minute[rec.TS] = bucket
 		}
 		p.lines++
 	}
-	if dropped || p.lines > procMaxLines {
+	// 先释放读句柄再重写：Windows 下目标文件被占用时 rename 会失败（Linux 不受影响）。
+	_ = f.Close()
+	if dropped || dup || p.lines > procMaxLines {
 		p.writeFile()
 	}
 }
 
-// loadPeers 读取对端明细，按小时合并（兼容同一小时被重写/追加多次），并裁掉过期数据
+// loadPeers 读取对端明细：分钟行进分钟桶，小时行进小时桶，并裁掉过期数据。
+// 旧版只有整点小时行：只有当同一小时没有分钟行时才保留，避免升级前后重复计数。
 func (p *ProcTraffic) loadPeers() {
 	f, err := os.Open(p.peerPath)
 	if err != nil {
@@ -770,6 +806,9 @@ func (p *ProcTraffic) loadPeers() {
 
 	now := time.Now().Unix()
 	cut := now - int64(procPeerRetain/time.Second)
+	mCut := now - int64(procMinuteKeep/time.Second)
+
+	var recs []peerLine
 	dropped := false
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -787,45 +826,81 @@ func (p *ProcTraffic) loadPeers() {
 			dropped = true
 			continue
 		}
-		dst := p.peerHour[rec.TS]
-		if dst == nil {
-			dst = map[string]map[string]*peerAgg{}
-			p.peerHour[rec.TS] = dst
+		recs = append(recs, rec)
+	}
+
+	// 先找出已有分钟行的小时，旧版整点行若与之重叠就丢弃
+	minuteHours := map[int64]bool{}
+	for _, rec := range recs {
+		if rec.M {
+			minuteHours[rec.TS-rec.TS%3600] = true
 		}
-		for proc, m := range rec.P {
-			dm := dst[proc]
-			if dm == nil {
-				dm = map[string]*peerAgg{}
-				dst[proc] = dm
+	}
+	for _, rec := range recs {
+		if !rec.M && minuteHours[rec.TS] {
+			dropped = true
+			continue
+		}
+		if rec.M && rec.TS >= mCut {
+			dst := p.peerMinute[rec.TS]
+			if dst == nil {
+				dst = map[string]map[string]*peerAgg{}
+				p.peerMinute[rec.TS] = dst
 			}
-			for k, v := range m {
-				if v[0] == 0 && v[1] == 0 {
-					continue
-				}
-				a := dm[k]
-				if a == nil {
-					a = &peerAgg{}
-					dm[k] = a
-				}
-				a.rx += v[0]
-				a.tx += v[1]
+			mergePeerLine(dst, rec.P)
+		} else {
+			h := rec.TS - rec.TS%3600
+			dst := p.peerHour[h]
+			if dst == nil {
+				dst = map[string]map[string]*peerAgg{}
+				p.peerHour[h] = dst
 			}
+			mergePeerLine(dst, rec.P)
 		}
 		p.peerLines++
 	}
 	// 每个小时每进程只留 Top，避免历史文件被大量唯一 IP 撑大
 	for ts, procs := range p.peerHour {
-		for proc, m := range procs {
-			if len(m) > procPeerTop {
-				procs[proc] = topPeerMap(m, procPeerTop)
-			}
-		}
+		trimPeerHourProcs(procs)
 		if len(procs) == 0 {
 			delete(p.peerHour, ts)
 		}
 	}
+	for ts, procs := range p.peerMinute {
+		for proc, m := range procs {
+			if len(m) > procPeerKeep {
+				procs[proc] = topPeerMap(m, procPeerKeep)
+			}
+		}
+		if len(procs) == 0 {
+			delete(p.peerMinute, ts)
+		}
+	}
 	if dropped || p.peerLines > procPeerMaxLines {
 		p.writePeerFileLocked()
+	}
+}
+
+// mergePeerLine 把一行落盘数据累加进目标桶
+func mergePeerLine(dst map[string]map[string]*peerAgg, src map[string]map[string][2]int64) {
+	for proc, m := range src {
+		dm := dst[proc]
+		if dm == nil {
+			dm = map[string]*peerAgg{}
+			dst[proc] = dm
+		}
+		for k, v := range m {
+			if v[0] == 0 && v[1] == 0 {
+				continue
+			}
+			a := dm[k]
+			if a == nil {
+				a = &peerAgg{}
+				dm[k] = a
+			}
+			a.rx += v[0]
+			a.tx += v[1]
+		}
 	}
 }
 
@@ -854,19 +929,21 @@ func mergePeerMap(dst, src map[string]*peerAgg) {
 	}
 }
 
-// trimPeerProcs 复制一份并裁到每进程 top 个对端
-func trimPeerProcs(src map[string]map[string]*peerAgg, top int) map[string]map[string]*peerAgg {
-	out := make(map[string]map[string]*peerAgg, len(src))
-	for proc, m := range src {
-		if len(m) == 0 {
-			continue
-		}
-		out[proc] = topPeerMap(m, top)
+// peerOtherKey 返回被裁掉对端的汇总键：按方向区分，避免入站/出站混在一起。
+func peerOtherKey(k string) string {
+	switch {
+	case strings.HasPrefix(k, "in|"):
+		return "in|*"
+	case strings.HasPrefix(k, "out|"):
+		return "out|*"
+	default:
+		return "*"
 	}
-	return out
 }
 
-// topPeerMap 按上下行合计取前 top 个对端
+// topPeerMap 按上下行合计取前 top 个对端；多出来的不丢弃，而是按方向
+// 汇总成「其他对端」（键 in|* / out|*），保证对端合计仍等于进程总量。
+// 否则宽窗口下被裁掉的大流量对端会让合计严重偏低（P2P 中转进程可低到个位数百分比）。
 func topPeerMap(m map[string]*peerAgg, top int) map[string]*peerAgg {
 	if len(m) <= top {
 		out := make(map[string]*peerAgg, len(m))
@@ -882,9 +959,19 @@ func topPeerMap(m map[string]*peerAgg, top int) map[string]*peerAgg {
 	sort.Slice(keys, func(i, j int) bool {
 		return m[keys[i]].rx+m[keys[i]].tx > m[keys[j]].rx+m[keys[j]].tx
 	})
-	out := make(map[string]*peerAgg, top)
+	out := make(map[string]*peerAgg, top+1)
 	for _, k := range keys[:top] {
 		out[k] = &peerAgg{rx: m[k].rx, tx: m[k].tx}
+	}
+	for _, k := range keys[top:] {
+		ok := peerOtherKey(k)
+		d := out[ok]
+		if d == nil {
+			d = &peerAgg{}
+			out[ok] = d
+		}
+		d.rx += m[k].rx
+		d.tx += m[k].tx
 	}
 	return out
 }

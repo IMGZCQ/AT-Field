@@ -79,7 +79,8 @@ var (
 
 // Watcher 安全巡检器
 type Watcher struct {
-	au *audit.Store
+	au   *audit.Store
+	fail *failStore
 
 	mu        sync.RWMutex
 	state     State
@@ -87,9 +88,21 @@ type Watcher struct {
 	nftUsed   bool // 是否曾用 nft 兜底封禁过，用于识别规则被外部清空
 }
 
-// NewWatcher 创建巡检器
-func NewWatcher(au *audit.Store) *Watcher {
-	return &Watcher{au: au}
+// NewWatcher 创建巡检器。dataDir 用于持久化失败登录历史（lastb / journalctl
+// 只覆盖系统日志保留期，界面承诺的 30 天要靠本地历史补齐）。
+func NewWatcher(au *audit.Store, dataDir string) *Watcher {
+	w := &Watcher{au: au, fail: openFailStore(dataDir)}
+	if au != nil {
+		w.fail.Backfill(au.List(0))
+	}
+	return w
+}
+
+// Close 刷盘并关闭失败登录历史文件
+func (w *Watcher) Close() {
+	if w != nil && w.fail != nil {
+		w.fail.Close()
+	}
 }
 
 // Start 启动后台巡检（首次延迟 3 秒，避免与启动争抢 IO）
@@ -116,7 +129,7 @@ func (w *Watcher) State() State {
 // Known=false 表示 lastb 与 journalctl 都读不到（权限或未安装），
 // 与「读到了但确实没有记录」（Known=true、Count=0）区分开。
 func (w *Watcher) FailedInfo(win time.Duration) FailScan {
-	sc := scanFailedLogins(win)
+	sc := w.collect(win)
 	if sc.IPs == nil {
 		sc.IPs = []FailIP{}
 	}
@@ -131,6 +144,59 @@ func (w *Watcher) FailedInfo(win time.Duration) FailScan {
 				sc.IPs[i].Banned = banned[sc.IPs[i].IP]
 			}
 		}
+	}
+	return sc
+}
+
+// collect 采集 OS 日志并把结果并入本地历史，再按窗口与历史合并。
+func (w *Watcher) collect(win time.Duration) FailScan {
+	sc := scanFailedLogins(win)
+	w.fail.Ingest(sc.Events)
+	return w.mergeHistory(sc, win)
+}
+
+// mergeHistory 把本地 30 天历史与本次 OS 扫描结果合并：同一 IP 取较大的次数，
+// 时间范围取并集。这样既不会把同一批事件重复累计，又能在系统日志轮转后
+// 仍然返回历史明细（lastb / journalctl 通常只保留约 7 天）。
+func (w *Watcher) mergeHistory(sc FailScan, win time.Duration) FailScan {
+	hist, hlast := w.fail.Query(win)
+	if hlast > sc.LastTS {
+		sc.LastTS = hlast
+	}
+	if len(hist) == 0 {
+		return sc
+	}
+	agg := make(map[string]*FailIP, len(sc.agg)+len(hist))
+	for ip, it := range sc.agg {
+		cp := *it
+		agg[ip] = &cp
+	}
+	for ip, it := range hist {
+		cur := agg[ip]
+		if cur == nil {
+			cp := *it
+			agg[ip] = &cp
+			continue
+		}
+		if it.Count > cur.Count {
+			cur.Count = it.Count
+		}
+		if it.FirstTS > 0 && (cur.FirstTS == 0 || it.FirstTS < cur.FirstTS) {
+			cur.FirstTS = it.FirstTS
+		}
+		if it.LastTS > cur.LastTS {
+			cur.LastTS, cur.User = it.LastTS, it.User
+		}
+	}
+	sc.agg = agg
+	sc.IPs = topFailIPs(agg)
+	sc.Count = 0
+	for _, it := range agg {
+		sc.Count += it.Count
+	}
+	if !sc.Known {
+		sc.Known = true
+		sc.Source = "本地历史"
 	}
 	return sc
 }
@@ -150,7 +216,7 @@ func (w *Watcher) FailedIn(win time.Duration) (int, []FailIP) {
 func (w *Watcher) Refresh() State {
 	st := State{CheckedAt: time.Now().Unix()}
 
-	sc := scanFailedLogins(24 * time.Hour)
+	sc := w.collect(24 * time.Hour)
 	st.FailedLogins, st.FailedIPs = sc.Count, len(sc.IPs)
 	st.FailedList = sc.IPs
 	st.FailedKnown = sc.Known
@@ -228,19 +294,27 @@ func (w *Watcher) Refresh() State {
 	w.mu.Unlock()
 
 	if w.au != nil && len(events) > 0 {
-		// 只写入比上次更晚的事件，避免每轮巡检重复记录
+		// 只写入比上次更晚的事件，避免每轮巡检重复记录；一次最多补 10 条，
+		// 防止长时间停机后恢复时把成千上万条历史事件一次性灌进审计日志。
 		var maxTS int64
-		for i := len(events) - 1; i >= 0; i-- {
-			e := events[i]
-			if e.Time > last {
-				w.au.AddDetail(shield.Log{
-					Time: e.Time, Level: e.Level, Module: e.Module, Msg: e.Msg,
-					Object: e.Object, Detail: e.Detail, Source: "巡检", Actor: "系统",
-				})
-			}
+		fresh := make([]Event, 0, 16)
+		for _, e := range events {
 			if e.Time > maxTS {
 				maxTS = e.Time
 			}
+			if e.Time > last {
+				fresh = append(fresh, e)
+			}
+		}
+		sort.Slice(fresh, func(i, j int) bool { return fresh[i].Time > fresh[j].Time })
+		if len(fresh) > 10 {
+			fresh = fresh[:10]
+		}
+		for _, e := range fresh {
+			w.au.AddDetail(shield.Log{
+				Time: e.Time, Level: e.Level, Module: e.Module, Msg: e.Msg,
+				Object: e.Object, Detail: e.Detail, Source: "巡检", Actor: "系统",
+			})
 		}
 		if maxTS > last {
 			w.mu.Lock()
@@ -260,6 +334,8 @@ type FailScan struct {
 	Known  bool   // 是否成功读取（读到了但为空也算 true）
 	Err    string // 读取失败原因
 	LastTS int64  // 最近一次失败登录时间（不受统计窗口限制）
+
+	agg map[string]*FailIP // 完整聚合，供与本地历史合并后重新排序
 }
 
 // scanFailedLogins 采集指定时间窗口内的失败登录：优先 lastb，其次 journalctl。
@@ -291,14 +367,13 @@ func scanFailedLogins(win time.Duration) FailScan {
 			it.LastTS = ts
 			it.User = user
 		}
-		if len(events) < 10 {
-			events = append(events, Event{
-				Time: ts, Level: "block", Module: "SSH 防护",
-				Msg:    "拦截 SSH 登录尝试：" + user + " @" + ip,
-				Object: ip,
-				Detail: "账号=" + user + "；来源 IP=" + ip,
-			})
-		}
+		// 事件全量保留：本地历史按分钟计数需要完整明细，审计只取最新的若干条。
+		events = append(events, Event{
+			Time: ts, Level: "block", Module: "SSH 防护",
+			Msg:    "拦截 SSH 登录尝试：" + user + " @" + ip,
+			Object: ip,
+			Detail: "账号=" + user + "；来源 IP=" + ip,
+		})
 	}
 
 	lines := 200
@@ -326,7 +401,7 @@ func scanFailedLogins(win time.Duration) FailScan {
 			}
 			addHit(f[2], f[0], ts.Unix())
 		}
-		return FailScan{Count: count, IPs: topFailIPs(agg), Events: events, Source: "lastb", Known: true, LastTS: lastTS}
+		return FailScan{Count: count, IPs: topFailIPs(agg), Events: events, Source: "lastb", Known: true, LastTS: lastTS, agg: agg}
 	}
 
 	// since 精度按窗口选择：短窗口用分钟，避免为 1 分钟窗口去拉一小时的日志
@@ -370,7 +445,7 @@ func scanFailedLogins(win time.Duration) FailScan {
 		}
 		addHit(ip, user, ts.Unix())
 	}
-	return FailScan{Count: count, IPs: topFailIPs(agg), Events: events, Source: "journalctl", Known: true, LastTS: lastTS}
+	return FailScan{Count: count, IPs: topFailIPs(agg), Events: events, Source: "journalctl", Known: true, LastTS: lastTS, agg: agg}
 }
 
 // topFailIPs 把聚合结果按失败次数降序排列，最多返回 10 条

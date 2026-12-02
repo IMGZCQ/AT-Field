@@ -2,7 +2,7 @@
 
 > 为飞牛 fnOS NAS 打造的一体化安全面板：真实系统指标、防护开关、网络与服务排障、扫描自动封禁、告警推送与操作审计，全部集中在一个页面里。
 
-![version](https://img.shields.io/badge/version-0.2.8-7c5cff?style=flat-square)
+![version](https://img.shields.io/badge/version-0.2.17-7c5cff?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-fnOS%20%2F%20Linux-2ea043?style=flat-square)
 ![go](https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white)
 ![react](https://img.shields.io/badge/React-18%20%2B%20Vite-61DAFB?style=flat-square&logo=react&logoColor=black)
@@ -103,18 +103,27 @@
 > 完整版本与安装包见 [Releases](https://github.com/IMGZCQ/AT-Field/releases)，最新版本会默认展开。
 
 <details open>
-<summary><b>v0.2.8</b> · 进程流量对端明细</summary>
+<summary><b>v0.2.17</b> · 流量对端统计修正</summary>
+
+- 长窗口下对端合计不再偏低：被裁剪的对端按入站 / 出站合并为「其他对端」汇总行（归属地显示「未逐一列出」），字节不再丢弃；条数统计只算具体 IP
+- 修复 OVS / 网桥环境下实时网速显示 0；全机流量只统计物理网卡（bond 主接口计入、从接口不重复），消除同一流量被算 2～3 倍的问题
+- 「已归因合计」与覆盖率改由服务端按全量计算，列表仍显示前 30；对端明细与进程行同步每 5 秒刷新
+- 进程分钟桶每分钟收盘立即落盘，异常退出或掉电最多丢当前一分钟
+- 30 天「可疑 IP 分析」按分钟 + 来源 IP 落盘保留 30 天，升级时从防护日志回填，系统日志轮转后仍有历史
+- 修复进程重启落在同一分钟时流量丢失、`range` 非法时进程与全机窗口错配、对端明细与进程总量口径不一致等问题
+
+</details>
+
+<details>
+<summary><b>历史版本</b> · v0.2.8 及更早（点击展开）</summary>
+
+### v0.2.8 · 进程流量对端明细
 
 - 进程明细可点击展开：显示该进程在所选时限内的对端 IP Top 10，标注「来源」（对方连入）或「目标」（本进程主动连出），并列出行 / 上行字节、占本进程流量比例与归属地
 - 对端明细按小时聚合、单独存于 `proc_peers.jsonl`，每进程每小时最多保留 20 个对端，保留 30 天；只统计 TCP，UDP 与存活不足 3 秒的连接不计入
 - 入站 / 出站方向按监听端口表判断（本地端口处于监听即入站），读不到监听表时按端口大小兜底
 - 展开时才请求，不参与 5 秒轮询；关闭「显示内网 / 保留地址」时对端列表同步过滤内网与保留地址
 - 每 30 分钟归还一次空闲堆页，长期运行 RSS 周期性回落；SMART 巡检加 `-n standby`，休眠硬盘不被唤醒转盘，计为「未检查」
-
-</details>
-
-<details>
-<summary><b>历史版本</b> · v0.2.7 及更早（点击展开）</summary>
 
 ### v0.2.7 · UPS 识别对齐飞牛
 
