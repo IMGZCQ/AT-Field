@@ -3,6 +3,8 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,9 +61,10 @@ type AlertConfig struct {
 // ScanBanConfig 扫描防护：访问日志里异常（4xx / 5xx）请求过多时自动封禁来源 IP。
 // 默认关闭，需在设置页手动开启。
 type ScanBanConfig struct {
-	Enabled   bool   `json:"enabled"`
-	Threshold int    `json:"threshold"` // 1 分钟内的异常请求次数阈值
-	Duration  string `json:"duration"`  // 1h | 24h | 7d | 365d
+	Enabled   bool     `json:"enabled"`
+	Threshold int      `json:"threshold"` // 1 分钟内的异常请求次数阈值
+	Duration  string   `json:"duration"`  // 1h | 24h | 7d | 365d
+	Allow     []string `json:"allow"`     // 自动封禁白名单：IP 或 CIDR
 }
 
 // Config 持久化偏好：三个防护功能开关 + 扫描防护 + 告警设置。
@@ -77,7 +80,62 @@ type Config struct {
 
 // DefaultScanBan 返回默认扫描防护设置（关闭）
 func DefaultScanBan() ScanBanConfig {
-	return ScanBanConfig{Enabled: false, Threshold: 10, Duration: "24h"}
+	return ScanBanConfig{Enabled: false, Threshold: 10, Duration: "24h", Allow: []string{}}
+}
+
+// MaxScanBanAllow 扫描防护白名单条数上限
+const MaxScanBanAllow = 50
+
+// NormalizeScanBanAllow 清洗并校验白名单：去空白 / 去重，只接受 IP 或 CIDR，
+// 拒绝 /0 这类过宽网段，避免白名单变成“全网免检”。
+func NormalizeScanBanAllow(list []string) ([]string, error) {
+	out := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, raw := range list {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		var canon string
+		if ip := net.ParseIP(s); ip != nil {
+			canon = ip.String()
+		} else if _, n, err := net.ParseCIDR(s); err == nil {
+			if ones, _ := n.Mask.Size(); ones == 0 {
+				return nil, fmt.Errorf("%s 网段范围过大（不允许 /0）", s)
+			}
+			canon = n.String()
+		} else {
+			return nil, fmt.Errorf("无法识别的 IP 或网段：%s", s)
+		}
+		if seen[canon] {
+			continue
+		}
+		seen[canon] = true
+		out = append(out, canon)
+	}
+	if len(out) > MaxScanBanAllow {
+		return nil, fmt.Errorf("最多 %d 条", MaxScanBanAllow)
+	}
+	return out, nil
+}
+
+// cleanScanBanAllow 加载配置时做宽松清洗：只去空白 / 去重 / 截断，
+// 非法条目留给自动封禁匹配时忽略，避免旧配置直接加载失败。
+func cleanScanBanAllow(list []string) []string {
+	out := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, raw := range list {
+		s := strings.TrimSpace(raw)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+		if len(out) >= MaxScanBanAllow {
+			break
+		}
+	}
+	return out
 }
 
 // DefaultMail 返回默认邮件推送设置（只预填端口与加密方式，其余待用户填写）
@@ -118,6 +176,7 @@ func (c *Config) Normalize() {
 	default:
 		c.ScanBan.Duration = ds.Duration
 	}
+	c.ScanBan.Allow = cleanScanBanAllow(c.ScanBan.Allow)
 	c.Alert.Webhook = strings.TrimSpace(c.Alert.Webhook)
 	c.Alert.WecomWebhook = strings.TrimSpace(c.Alert.WecomWebhook)
 	c.Alert.FeishuSecret = strings.TrimSpace(c.Alert.FeishuSecret)

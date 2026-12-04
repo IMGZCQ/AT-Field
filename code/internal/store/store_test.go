@@ -1,6 +1,10 @@
 package store
 
-import "testing"
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
 
 // 旧版本配置文件里没有新加的阈值 / 监控项，Normalize 必须补成默认值而不是留 0
 func TestNormalizeFillsDefaults(t *testing.T) {
@@ -37,11 +41,11 @@ func TestNormalizeClampsOutOfRange(t *testing.T) {
 // Webhook 两侧空白要清掉，否则校验和推送都会因为多余空格失败
 func TestNormalizeTrimsWebhooks(t *testing.T) {
 	c := Config{Alert: AlertConfig{
-		Webhook:       "  https://open.feishu.cn/a  ",
-		WecomWebhook:  "\thttps://qyapi.weixin.qq.com/b\n",
-		FeishuSecret:  " s3cret ",
-		DingWebhook:   " https://oapi.dingtalk.com/c ",
-		DingSecret:    " d3cret ",
+		Webhook:      "  https://open.feishu.cn/a  ",
+		WecomWebhook: "\thttps://qyapi.weixin.qq.com/b\n",
+		FeishuSecret: " s3cret ",
+		DingWebhook:  " https://oapi.dingtalk.com/c ",
+		DingSecret:   " d3cret ",
 	}}
 	c.Normalize()
 	if c.Alert.Webhook != "https://open.feishu.cn/a" || c.Alert.WecomWebhook != "https://qyapi.weixin.qq.com/b" ||
@@ -74,5 +78,35 @@ func TestMigrateLegacyAlert(t *testing.T) {
 		if c.Alert.Monitor != tc.monitor || c.Alert.Push != tc.push {
 			t.Errorf("%s：monitor=%v push=%v，期望 monitor=%v push=%v", tc.name, c.Alert.Monitor, c.Alert.Push, tc.monitor, tc.push)
 		}
+	}
+}
+
+func TestNormalizeScanBanAllow(t *testing.T) {
+	got, err := NormalizeScanBanAllow([]string{
+		" 203.0.113.8 ", "203.0.113.8", "", "198.51.100.7/24", "2001:db8::1",
+	})
+	if err != nil {
+		t.Fatalf("合法白名单不应报错：%v", err)
+	}
+	want := []string{"203.0.113.8", "198.51.100.0/24", "2001:db8::1"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("规范化结果 = %v，期望 %v", got, want)
+	}
+
+	if _, err := NormalizeScanBanAllow([]string{"not-an-ip"}); err == nil {
+		t.Error("非法条目应报错")
+	}
+	if _, err := NormalizeScanBanAllow([]string{"0.0.0.0/0"}); err == nil {
+		t.Error("/0 网段应被拒绝")
+	}
+	if _, err := NormalizeScanBanAllow([]string{"::/0"}); err == nil {
+		t.Error("IPv6 /0 网段应被拒绝")
+	}
+	tooMany := make([]string, MaxScanBanAllow+1)
+	for i := range tooMany {
+		tooMany[i] = "203.0.113." + strconv.Itoa(i+1)
+	}
+	if _, err := NormalizeScanBanAllow(tooMany); err == nil {
+		t.Error("超过条数上限应报错")
 	}
 }

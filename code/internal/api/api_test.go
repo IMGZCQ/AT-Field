@@ -88,3 +88,47 @@ func TestAnnotateConns(t *testing.T) {
 		t.Errorf("普通业务端口不应有任何标记：%+v", list[2])
 	}
 }
+
+// 自动封禁只处理公网地址；Tailscale 的 100.64/10 不能被当成公网，否则会封掉隧道对端
+func TestPublicAddress(t *testing.T) {
+	cases := map[string]bool{
+		"8.8.8.8":           true,
+		"100.63.255.255":    true,
+		"100.128.0.1":       true,
+		"100.64.1.2":        false,
+		"100.127.255.254":   false,
+		"::ffff:100.64.1.2": false,
+		"10.0.0.2":          false,
+		"172.16.0.1":        false,
+		"192.168.1.10":      false,
+		"127.0.0.1":         false,
+		"169.254.1.1":       false,
+		"fd7a:115c:a1e0::1": false,
+		"":                  false,
+		"not-an-ip":         false,
+	}
+	for ip, want := range cases {
+		if got := publicAddress(ip); got != want {
+			t.Errorf("publicAddress(%q) = %v，期望 %v", ip, got, want)
+		}
+	}
+}
+
+func TestIPInAllowList(t *testing.T) {
+	allow := []string{"203.0.113.8", "198.51.100.0/24", "2001:db8::/32", "bad-entry"}
+	cases := map[string]bool{
+		"203.0.113.8":        true,
+		"198.51.100.77":      true,
+		"198.51.101.1":       false,
+		"2001:db8::42":       true,
+		"2001:db9::42":       false,
+		"8.8.8.8":            false,
+		"bad-entry":          false,
+		"::ffff:203.0.113.8": true,
+	}
+	for ip, want := range cases {
+		if got := ipInAllowList(ip, allow); got != want {
+			t.Errorf("ipInAllowList(%q) = %v，期望 %v", ip, got, want)
+		}
+	}
+}

@@ -2,7 +2,7 @@
 
 > 为飞牛 fnOS NAS 打造的一体化安全面板：真实系统指标、防护开关、网络与服务排障、扫描自动封禁、告警推送与操作审计，全部集中在一个页面里。
 
-![version](https://img.shields.io/badge/version-0.2.17-7c5cff?style=flat-square)
+![version](https://img.shields.io/badge/version-0.2.18-7c5cff?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-fnOS%20%2F%20Linux-2ea043?style=flat-square)
 ![go](https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white)
 ![react](https://img.shields.io/badge/React-18%20%2B%20Vite-61DAFB?style=flat-square&logo=react&logoColor=black)
@@ -44,8 +44,9 @@
 
 ### 防护 · 扫描防护与自动封禁
 - 三个可独立开关的防护项：AT 力场、入侵检测、数据加固。
-- **扫描防护**：阈值（默认 60 次 / 10 分钟）触发自动封禁，时长可选；优先调用 fail2ban，未安装时自动使用 nft 自建封禁表兜底。
-- 回环与内网地址自动跳过，避免误伤自己。
+- **扫描防护**：阈值（默认 10 次 / 分钟）触发自动封禁，时长可选；优先调用 fail2ban，未安装时自动使用 nft 自建封禁表兜底。
+- **白名单**：支持 IP / CIDR，命中后不会自动封禁；新增单个 IP 时会自动解封其已有封禁。白名单最多 50 条，不允许 `/0` 这类全网段。
+- 回环、内网、链路本地与 CGNAT（`100.64.0.0/10`，Tailscale 等隧道常用）地址自动跳过，避免误伤自己。
 
 ### 告警与推送
 - 健康指数、磁盘、内存、分区占用、CPU 温度、硬盘温度逐项阈值告警，可单独开关监控。
@@ -103,6 +104,17 @@
 > 完整版本与安装包见 [Releases](https://github.com/IMGZCQ/AT-Field/releases)，最新版本会默认展开。
 
 <details open>
+<summary><b>v0.2.18</b> · 扫描防护白名单与 CGNAT 修正</summary>
+
+- 修复扫描防护把 Tailscale / CGNAT 的 `100.64.0.0/10` 误判为公网 IP 并自动封禁的问题，避免封禁隧道对端后看起来像 NAS 失联
+- 内网 / 保留地址判定同步补齐 CGNAT，归属地与「显示内网 / 保留地址」相关展示不再把它当公网
+- 扫描防护新增白名单：支持 IP / CIDR（最多 50 条，禁止 `/0`），命中后不会自动封禁；新增单个 IP 时自动解封其已有封禁
+- 设置页白名单使用多行输入，导入配置同步校验 `allow` 字段；修正文档中扫描防护默认阈值（10 次 / 分钟）
+- 补充 CGNAT 判定、白名单清洗校验与新增条目自动解封的单元测试
+
+</details>
+
+<details>
 <summary><b>v0.2.17</b> · 流量对端统计修正</summary>
 
 - 长窗口下对端合计不再偏低：被裁剪的对端按入站 / 出站合并为「其他对端」汇总行（归属地显示「未逐一列出」），字节不再丢弃；条数统计只算具体 IP

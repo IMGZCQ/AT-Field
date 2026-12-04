@@ -2514,6 +2514,14 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
       a.webhook ? 'feishu' : a.wecomWebhook ? 'wecom' : a.dingWebhook ? 'ding' : m.host && m.to ? 'mail' : 'feishu'
     )
   }, [cfg, pushTab])
+  // 扫描防护白名单用多行文本编辑，只在首次拿到配置时回填，避免输入逗号 / 换行时被格式化打断
+  const [allowText, setAllowText] = useState('')
+  const allowInited = useRef(false)
+  useEffect(() => {
+    if (allowInited.current || !cfg) return
+    setAllowText(((cfg.scanBan || {}).allow || []).join('\n'))
+    allowInited.current = true
+  }, [cfg])
   // 隐藏的文件选择框，供「导入配置」触发
   const fileRef = useRef(null)
   // 只在首次拿到数据时填充表单：实时推送（SSE）每 5 秒会刷新 data，
@@ -2585,7 +2593,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
   // 告警设置里的开关同理；文本框 / 数字框仍走 setAlert + 「保存设置」
   const toggleAlert = (patch) => applyNow({ ...cfg, alert: { ...alert, ...patch } })
   // 扫描防护：默认关闭，服务端会校验阈值（10~10000）与封禁时长白名单
-  const scanBan = cfg.scanBan || { enabled: false, threshold: 10, duration: '24h' }
+  const scanBan = cfg.scanBan || { enabled: false, threshold: 10, duration: '24h', allow: [] }
   const toggleScanBan = (patch) => applyNow({ ...cfg, scanBan: { ...scanBan, ...patch } })
   const setScanBan = (patch) => {
     setCfg({ ...cfg, scanBan: { ...scanBan, ...patch } })
@@ -2617,6 +2625,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
     try {
       const res = await api.resetConfig()
       setCfg(res)
+      setAllowText('')
       setDirty(false)
       setSaved(false)
       setTestMsg('已恢复默认配置')
@@ -2708,12 +2717,15 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
       if ('enabled' in sb && typeof sb.enabled !== 'boolean') return fail('scanBan.enabled 应为 true / false')
       if ('threshold' in sb && (typeof sb.threshold !== 'number' || !isFinite(sb.threshold))) return fail('scanBan.threshold 应为数字')
       if ('duration' in sb && typeof sb.duration !== 'string') return fail('scanBan.duration 应为字符串')
+      if ('allow' in sb && !Array.isArray(sb.allow)) return fail('scanBan.allow 应为数组')
+      if (Array.isArray(sb.allow) && sb.allow.some((v) => typeof v !== 'string')) return fail('scanBan.allow 应为字符串数组')
     }
     if (!window.confirm(`导入会覆盖当前全部设置（防护开关 ${flagKeys.filter((k) => next[k]).length}/3 项开启，扫描防护${next.scanBan && next.scanBan.enabled ? '开启' : '关闭'}，推送渠道 ${countHooks(next)} 个）。确定继续吗？`)) return
     try {
       const res = await onSave(next)
       const saved = res && res.alert ? res : next
       setCfg(saved)
+      setAllowText(((saved.scanBan || {}).allow || []).join('\n'))
       setDirty(false)
       setSaved(false)
       flash(`已导入并保存：防护 ${flagKeys.filter((k) => saved[k]).length}/3 项开启，推送渠道 ${countHooks(saved)} 个`)
@@ -2839,9 +2851,25 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
             ))}
           </div>
         </div>
+        <div className="form-row" style={{ alignItems: 'flex-start' }}>
+          <label className="form-label">白名单 IP / 网段</label>
+          <textarea
+            className="text-input"
+            rows={3}
+            style={{ resize: 'vertical', minHeight: 64, fontFamily: 'inherit' }}
+            placeholder={'每行一个，支持 IP 或 CIDR，例如：\n203.0.113.8\n198.51.100.0/24'}
+            disabled={!scanBan.enabled}
+            value={allowText}
+            onChange={(e) => {
+              const text = e.target.value
+              setAllowText(text)
+              setScanBan({ allow: text.split(/[\s,，]+/).map((v) => v.trim()).filter(Boolean) })
+            }}
+          />
+        </div>
         <div className="setting-desc" style={{ marginTop: 4 }}>
           只对公网 IP 生效：回环、内网、链路本地地址一律跳过，避免把 NAS 自身或局域网设备挡在门外；
-          触发封禁会写入防护日志（模块「扫描防护」），同一 IP 在封禁期内不会重复提交。
+          命中白名单的来源不会自动封禁，新增单个 IP 时还会自动解封它已有的封禁。
         </div>
       </section>
       <section className="panel">

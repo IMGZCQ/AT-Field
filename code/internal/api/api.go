@@ -852,7 +852,7 @@ func (s *Server) StartAutoBan() {
 				if i >= 10 {
 					break
 				}
-				if _, seen := cooldown[ip]; seen || !publicAddress(ip) {
+				if _, seen := cooldown[ip]; seen || !publicAddress(ip) || ipInAllowList(ip, cfg.Allow) {
 					continue
 				}
 				backend, err := s.sec.SetBanned(ip, true, dur)
@@ -963,14 +963,55 @@ func (s *Server) checkSecurityAlerts() {
 	}
 }
 
-// publicAddress 判断是否为可自动封禁的公网单播地址
+// publicAddress 判断是否为可自动封禁的公网单播地址。
+// 复用 geo.IsPrivate，同时排除回环 / 私有网段 / 链路本地 / 组播与
+// 100.64.0.0/10（Tailscale 等隧道使用的 CGNAT 段），避免把 tailnet 对端自动封掉。
 func publicAddress(s string) bool {
+	if net.ParseIP(strings.TrimSpace(s)) == nil {
+		return false
+	}
+	return !geo.IsPrivate(s)
+}
+
+// ipInAllowList 判断 IP 是否命中扫描防护白名单（支持 IP 与 CIDR）。
+// 非法条目直接忽略，加载旧配置时不会因为一条坏数据影响其他规则。
+func ipInAllowList(s string, allow []string) bool {
 	ip := net.ParseIP(strings.TrimSpace(s))
 	if ip == nil {
 		return false
 	}
-	return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsUnspecified() &&
-		!ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsMulticast()
+	for _, entry := range allow {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if _, n, err := net.ParseCIDR(entry); err == nil {
+			if n.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if a := net.ParseIP(entry); a != nil && a.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// newAllowEntries 返回本次新增的白名单条目，用于保存后自动解封。
+func newAllowEntries(oldList, newList []string) []string {
+	oldSet := make(map[string]bool, len(oldList))
+	for _, v := range oldList {
+		oldSet[strings.TrimSpace(v)] = true
+	}
+	var out []string
+	for _, v := range newList {
+		v = strings.TrimSpace(v)
+		if v != "" && !oldSet[v] {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // banDuration 把前端提交的时长标识映射为时长与展示文案。
@@ -1170,6 +1211,12 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	// 先归一化（补默认端口 / 发件人等），再校验，避免用户只填了服务器时被默认值拒掉
 	cfg.Normalize()
+	allow, err := store.NormalizeScanBanAllow(cfg.ScanBan.Allow)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "扫描防护白名单不合法："+err.Error())
+		return
+	}
+	cfg.ScanBan.Allow = allow
 	// 保存前先校验 Webhook 地址与邮件设置，不合法直接拒绝，避免静默存进配置
 	for _, h := range []struct{ name, val string }{
 		{"飞书", cfg.Alert.Webhook},
@@ -1191,6 +1238,24 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.Save(cfg); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// 新增的单 IP 白名单立即尝试解封，避免用户加完白名单仍然进不来
+	if added := newAllowEntries(old.ScanBan.Allow, cfg.ScanBan.Allow); len(added) > 0 && s.sec != nil {
+		go func(entries []string) {
+			for _, entry := range entries {
+				if strings.Contains(entry, "/") {
+					continue
+				}
+				if _, err := s.sec.SetBanned(entry, false, 0); err != nil {
+					continue
+				}
+				s.audit.AddDetail(shield.Log{
+					Level: "info", Module: "扫描防护", Msg: "已按白名单自动解封 " + entry,
+					Object: entry, Source: "应用", Actor: "用户", Detail: "新增白名单后自动解封",
+				})
+			}
+			s.sec.Refresh()
+		}(added)
 	}
 	active := cfg.AtDefense || cfg.InvadeScan || cfg.DataSeal
 	if active {
@@ -1368,6 +1433,9 @@ func describeChanges(old, next store.Config) []string {
 	}
 	if old.DataSeal != next.DataSeal {
 		out = append(out, "数据安全加固"+onOff(next.DataSeal))
+	}
+	if strings.Join(old.ScanBan.Allow, ",") != strings.Join(next.ScanBan.Allow, ",") {
+		out = append(out, "扫描防护白名单已更新")
 	}
 	if old.ScanBan.Enabled != next.ScanBan.Enabled {
 		out = append(out, "扫描防护自动封禁"+onOff(next.ScanBan.Enabled))

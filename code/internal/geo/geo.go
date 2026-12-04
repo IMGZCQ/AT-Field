@@ -136,7 +136,8 @@ type querySource struct {
 	fn   func(string) (sourceData, bool)
 }
 
-// IsPrivate 本地判定是否内网 / 回环 / 保留地址，不会发出网络请求。
+// IsPrivate 本地判定是否内网 / 回环 / 保留地址（含 CGNAT 100.64/10），
+// 不会发出网络请求。
 func IsPrivate(raw string) bool {
 	ip := strings.TrimSpace(raw)
 	if i := strings.Index(ip, "%"); i > 0 {
@@ -559,8 +560,21 @@ func classify(ip net.IP) string {
 		return "链路本地地址"
 	case ip.IsLinkLocalMulticast(), ip.IsMulticast():
 		return "组播地址"
+	case isCGNAT(ip):
+		return "CGNAT 共享地址段"
 	case ip.IsPrivate():
 		return "私有网段"
 	}
 	return ""
+}
+
+// isCGNAT 判断是否为 RFC 6598 的 100.64.0.0/10 运营商级 NAT 共享地址段。
+// Tailscale 等隧道会给对端分配这个网段的地址，Go 的 net.IP.IsPrivate 不包含它，
+// 必须单独判断，否则会被当成公网地址。
+func isCGNAT(ip net.IP) bool {
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	return v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127
 }
