@@ -2,7 +2,7 @@
 
 > 为飞牛 fnOS NAS 打造的一体化安全面板：真实系统指标、防护开关、网络与服务排障、扫描自动封禁、告警推送与操作审计，全部集中在一个页面里。
 
-![version](https://img.shields.io/badge/version-0.2.18-7c5cff?style=flat-square)
+![version](https://img.shields.io/badge/version-0.2.20-7c5cff?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-fnOS%20%2F%20Linux-2ea043?style=flat-square)
 ![go](https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white)
 ![react](https://img.shields.io/badge/React-18%20%2B%20Vite-61DAFB?style=flat-square&logo=react&logoColor=black)
@@ -104,6 +104,15 @@
 > 完整版本与安装包见 [Releases](https://github.com/IMGZCQ/AT-Field/releases)，最新版本会默认展开。
 
 <details open>
+<summary><b>v0.2.20</b> · 扫描防护封禁状态与列表内解封</summary>
+
+- 设置页扫描防护新增「封禁状态」列表，与白名单左右并排：宽度足够时分两列，窄屏自动叠成单列
+- 列表显示已封禁 IP（含 fail2ban / nft 后端与剩余时间）和疑似扫描但未封禁的 IP，自动封禁后可直观核对哪些已封、哪些未封
+- 已封禁 IP 增加「解封」按钮，可直接在列表内解封，成功后列表自动移除该 IP
+
+</details>
+
+<details>
 <summary><b>v0.2.18</b> · 扫描防护白名单与 CGNAT 修正</summary>
 
 - 修复扫描防护把 Tailscale / CGNAT 的 `100.64.0.0/10` 误判为公网 IP 并自动封禁的问题，避免封禁隧道对端后看起来像 NAS 失联

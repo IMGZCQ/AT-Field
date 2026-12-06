@@ -2533,6 +2533,18 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
   useEffect(() => {
     api.alerts(10).then((r) => setAlerts(r.logs || [])).catch(() => {})
   }, [])
+  // 疑似扫描 IP 用于和封禁名单对比，标出哪些已被封禁、哪些还没封
+  const [scans, setScans] = useState([])
+  // 列表内直接解封：记录正在处理的 IP 与结果提示
+  const [unbanActing, setUnbanActing] = useState('')
+  const [unbanMsg, setUnbanMsg] = useState('')
+  useEffect(() => {
+    let alive = true
+    api.webSummary('1d')
+      .then((r) => { if (alive) setScans((r && r.scans) || []) })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
   if (!cfg || !data) return null
   const alert = cfg.alert || {}
   const setAlert = (patch) => {
@@ -2594,6 +2606,29 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
   const toggleAlert = (patch) => applyNow({ ...cfg, alert: { ...alert, ...patch } })
   // 扫描防护：默认关闭，服务端会校验阈值（10~10000）与封禁时长白名单
   const scanBan = cfg.scanBan || { enabled: false, threshold: 10, duration: '24h', allow: [] }
+  // 已封禁列表来自总览推送的安全巡检结果，含封禁后端与剩余时间
+  const banItems = (data.sec && data.sec.bans) || []
+  const banMap = new Map(banItems.map((b) => [b.ip, b]))
+  const bannedIPs = (data.sec && data.sec.bannedIPs) || []
+  const bannedList = bannedIPs.length ? bannedIPs : banItems.map((b) => b.ip)
+  // 疑似扫描但当前不在封禁名单里的 IP，用来提示「哪些还没封」
+  const bannedSet = new Set(bannedList)
+  const unbannedScans = scans.map((s) => s.ip).filter((ip) => !bannedSet.has(ip))
+  // 解封成功后依赖总览 SSE 刷新，列表会自动移除该 IP
+  const doUnban = async (ip) => {
+    if (unbanActing) return
+    setUnbanActing(ip)
+    setUnbanMsg('')
+    try {
+      const res = await api.unbanIp(ip)
+      const be = res && res.backend === 'nft' ? 'nft 本应用' : 'fail2ban'
+      setUnbanMsg(`已解封 ${ip}（${be}）`)
+    } catch (e) {
+      setUnbanMsg(e.message || '解封失败')
+    } finally {
+      setUnbanActing('')
+    }
+  }
   const toggleScanBan = (patch) => applyNow({ ...cfg, scanBan: { ...scanBan, ...patch } })
   const setScanBan = (patch) => {
     setCfg({ ...cfg, scanBan: { ...scanBan, ...patch } })
@@ -2851,25 +2886,84 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
             ))}
           </div>
         </div>
-        <div className="form-row" style={{ alignItems: 'flex-start' }}>
-          <label className="form-label">白名单 IP / 网段</label>
-          <textarea
-            className="text-input"
-            rows={3}
-            style={{ resize: 'vertical', minHeight: 64, fontFamily: 'inherit' }}
-            placeholder={'每行一个，支持 IP 或 CIDR，例如：\n203.0.113.8\n198.51.100.0/24'}
-            disabled={!scanBan.enabled}
-            value={allowText}
-            onChange={(e) => {
-              const text = e.target.value
-              setAllowText(text)
-              setScanBan({ allow: text.split(/[\s,，]+/).map((v) => v.trim()).filter(Boolean) })
-            }}
-          />
+        <div className="scan-lists">
+          <div className="scan-list">
+            <div className="scan-list-head">
+              <span className="form-label">白名单 IP / 网段</span>
+              <em className="scan-list-tag">不自动封禁</em>
+            </div>
+            <textarea
+              className="text-input"
+              rows={3}
+              style={{ resize: 'vertical', minHeight: 64, fontFamily: 'inherit', width: '100%' }}
+              placeholder={'每行一个，支持 IP 或 CIDR，例如：\n203.0.113.8\n198.51.100.0/24'}
+              disabled={!scanBan.enabled}
+              value={allowText}
+              onChange={(e) => {
+                const text = e.target.value
+                setAllowText(text)
+                setScanBan({ allow: text.split(/[\s,，]+/).map((v) => v.trim()).filter(Boolean) })
+              }}
+            />
+          </div>
+          <div className="scan-list">
+            <div className="scan-list-head">
+              <span className="form-label">封禁状态</span>
+              <span className="scan-list-tags">
+                <em className="scan-list-tag banned">已封禁 {bannedList.length}</em>
+                <em className="scan-list-tag">未封禁 {unbannedScans.length}</em>
+              </span>
+            </div>
+            <div className="ban-list">
+              {bannedList.length === 0 && unbannedScans.length === 0 ? (
+                <div className="ban-list-empty">当前没有封禁或疑似扫描的 IP</div>
+              ) : (
+                <>
+                  {bannedList.map((ip) => {
+                    const b = banMap.get(ip)
+                    const remain = b && b.expires > 0
+                      ? b.expires >= 3600
+                        ? `${Math.round((b.expires / 3600) * 10) / 10} 小时`
+                        : `${Math.ceil(b.expires / 60)} 分钟`
+                      : ''
+                    return (
+                      <div className="ban-list-row" key={ip}>
+                        <span className="mono">{ip}</span>
+                        <span className="ban-list-meta">
+                          <em className="tag tag-banned">已封禁</em>
+                          {b && <i className="ban-src">{b.backend === 'nft' ? 'nft' : 'fail2ban'}</i>}
+                          {remain && <span>剩余 {remain}</span>}
+                          <button
+                            type="button"
+                            className="btn btn-mini"
+                            disabled={unbanActing === ip}
+                            onClick={() => doUnban(ip)}
+                          >
+                            {unbanActing === ip ? '解封中…' : '解封'}
+                          </button>
+                        </span>
+                      </div>
+                    )
+                  })}
+                  {unbannedScans.map((ip) => (
+                    <div className="ban-list-row" key={`scan:${ip}`}>
+                      <span className="mono">{ip}</span>
+                      <span className="ban-list-meta">
+                        <em className="tag tag-scan">疑似扫描</em>
+                        <em className="tag tag-kind">未封禁</em>
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+            {unbanMsg && <div className="ban-list-msg">{unbanMsg}</div>}
+          </div>
         </div>
         <div className="setting-desc" style={{ marginTop: 4 }}>
           只对公网 IP 生效：回环、内网、链路本地地址一律跳过，避免把 NAS 自身或局域网设备挡在门外；
           命中白名单的来源不会自动封禁，新增单个 IP 时还会自动解封它已有的封禁。
+          右侧列出当前已封禁的 IP 和检测到的疑似扫描 IP，方便核对哪些已封禁、哪些还没封。
         </div>
       </section>
       <section className="panel">
