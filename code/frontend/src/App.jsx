@@ -2571,15 +2571,15 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
   ]
   const pushHint = {
     feishu: '飞书群 → 设置 → 群机器人 → 添加自定义机器人，复制 Webhook 地址；机器人开启「签名校验」时同时填写密钥',
-    wecom: '企业微信群 → 群机器人 → 添加机器人，复制 Webhook 地址（含 key=）',
+    wecom: '企业微信群 → 右键群聊 → 管理聊天信息 → 消息推送 → 添加自定义消息推送，复制 Webhook 地址（含 key=）',
     ding: '钉钉群 → 机器人 → 添加自定义机器人，复制 Webhook 地址；机器人开启「加签」时同时填写加签密钥',
     mail: 'SMTP 服务器与收件人都填写后才会发送；QQ / 163 等邮箱的密码要填后台生成的 SMTP 授权码',
   }[activeTab]
   const testAlert = async () => {
     setTestMsg('发送中…')
     try {
-      await api.alertTest()
-      setTestMsg('测试消息已发送，请检查飞书 / 企业微信 / 钉钉机器人与收件邮箱')
+      await api.alertTest(cfg)
+      setTestMsg('已使用当前填写内容发送，请检查飞书 / 企业微信 / 钉钉机器人与收件邮箱')
     } catch (e) {
       setTestMsg(e.message)
     }
@@ -3298,7 +3298,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
         <p className="setting-desc" style={{ marginTop: 10 }}>
           每项前面的勾选框是该指标的独立监控开关，默认全部勾选；取消勾选后该项不判定阈值、不写日志、不推送（其余项不受影响）。
           阈值触发后写入防护日志；填写 Webhook 后同时推送到飞书 / 企业微信 / 钉钉（填几个就各推一份），同一告警 30 分钟内只推送一次，应用重启后冷却时间仍然有效。
-          Webhook 仅接受 https 的飞书 / 企业微信 / 钉钉官方机器人地址；机器人开启签名（飞书）或加签（钉钉）时，需同时填写密钥；推送失败（含重试 2 次）会记入防护日志。
+          Webhook 仅接受 https 的飞书 / 企业微信 / 钉钉官方机器人地址；机器人开启签名（飞书）或加签（钉钉）时，需同时填写密钥；推送失败会重试 1 次（共 2 次尝试）并记入防护日志。
           <b> 邮件推送：SMTP 服务器与收件人都填写后才会发送，同样受「消息推送」开关控制。</b>
           端口与加密方式需对应（465 / SSL、587 / STARTTLS、25 / 无加密）；QQ、163 等邮箱的「密码」要填邮箱后台生成的 SMTP 授权码，不是登录密码；留空发件人则用 SMTP 账号，多个收件人用英文逗号分隔。
           指标进入告警时推送一条通知，回落到阈值以下会再推一条「已恢复」，其中磁盘/内存/温度严重超限会标记为严重级别。

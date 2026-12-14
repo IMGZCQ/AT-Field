@@ -348,20 +348,36 @@ func (e *Evaluator) Notify(key, module, msg string) {
 	e.pushAll(msg)
 }
 
-// pushAll 推送到所有已配置渠道：群机器人 Webhook（飞书 / 企业微信 / 钉钉）+ 邮件
-func (e *Evaluator) pushAll(msg string) {
-	for _, h := range e.hooks() {
-		e.pushAsync(h, msg)
+// currentAlert 返回当前已保存的告警配置；未注入配置源时用默认值
+func (e *Evaluator) currentAlert() store.AlertConfig {
+	if e.cfg != nil {
+		return e.cfg().Alert
 	}
-	if m, ok := e.mailConfig(); ok {
+	return store.DefaultAlert()
+}
+
+// pushAll 推送到所有已配置渠道：群机器人 Webhook（飞书 / 企业微信 / 钉钉）+ 邮件。
+// 本轮一次性取出配置快照，确保同一次推送用同一份密钥，避免推送到一半改了设置造成前后不一致。
+func (e *Evaluator) pushAll(msg string) {
+	a := e.currentAlert()
+	for _, h := range hooksOf(a) {
+		e.pushAsync(a, h, msg)
+	}
+	if m, ok := mailOf(a); ok {
 		e.pushMailAsync(m, msg)
 	}
 }
 
-// Test 发送测试消息到所有已配置的渠道（机器人 Webhook / 邮件），返回失败原因汇总
+// Test 使用已保存的配置发送测试消息
 func (e *Evaluator) Test() error {
-	hooks := e.hooks()
-	mailCfg, hasMail := e.mailConfig()
+	return e.TestConfig(e.currentAlert())
+}
+
+// TestConfig 用给定配置发送测试消息到所有已填写渠道（机器人 Webhook / 邮件），
+// 返回失败原因汇总。设置页「发送测试消息」传入表单当前内容，未保存也能先测。
+func (e *Evaluator) TestConfig(a store.AlertConfig) error {
+	hooks := hooksOf(a)
+	mailCfg, hasMail := mailOf(a)
 	if len(hooks) == 0 && !hasMail {
 		return errors.New("尚未填写飞书 / 企业微信 / 钉钉 Webhook 地址，也未填写邮件推送的 SMTP 与收件人")
 	}
@@ -372,7 +388,7 @@ func (e *Evaluator) Test() error {
 			errs = append(errs, channel(h)+"："+err.Error())
 			continue
 		}
-		if err := e.push(h, testMsg); err != nil {
+		if err := e.pushWith(a, h, testMsg); err != nil {
 			errs = append(errs, channel(h)+"："+err.Error())
 		}
 	}
@@ -387,12 +403,8 @@ func (e *Evaluator) Test() error {
 	return nil
 }
 
-// mailConfig 返回已填写完整的邮件推送设置
-func (e *Evaluator) mailConfig() (store.MailConfig, bool) {
-	var a store.AlertConfig
-	if e.cfg != nil {
-		a = e.cfg().Alert
-	}
+// mailOf 从给定配置中取出已填写完整的邮件推送设置
+func mailOf(a store.AlertConfig) (store.MailConfig, bool) {
 	m := a.Mail
 	if !MailReady(m) {
 		return m, false
@@ -400,7 +412,7 @@ func (e *Evaluator) mailConfig() (store.MailConfig, bool) {
 	return m, true
 }
 
-// pushMailAsync 异步发送告警邮件，失败重试一次并写入审计日志
+// pushMailAsync 异步发送告警邮件：失败会再试一次（共 2 次尝试）并写入审计日志
 func (e *Evaluator) pushMailAsync(m store.MailConfig, msg string) {
 	go func() {
 		var err error
@@ -411,24 +423,24 @@ func (e *Evaluator) pushMailAsync(m store.MailConfig, msg string) {
 			time.Sleep(time.Second)
 		}
 		if e.au != nil {
-			e.au.AddDetail(shield.Log{Level: "warn", Module: "告警推送", Msg: "邮件推送失败（已重试 2 次）：" + err.Error(), Source: "推送", Actor: "系统", Object: "邮件"})
+			e.au.AddDetail(shield.Log{Level: "warn", Module: "告警推送", Msg: "邮件推送失败（已重试 1 次，共 2 次尝试）：" + err.Error(), Source: "推送", Actor: "系统", Object: "邮件"})
 		}
 	}()
 }
 
-// pushAsync 异步推送，失败重试一次并写入审计日志，
+// pushAsync 异步推送：失败会再试一次（共 2 次尝试）并写入审计日志，
 // 避免网络抖动或 token 失效时静默丢失且用户毫不知情。
-func (e *Evaluator) pushAsync(hook, msg string) {
+func (e *Evaluator) pushAsync(a store.AlertConfig, hook, msg string) {
 	go func() {
 		var err error
 		for i := 0; i < 2; i++ {
-			if err = e.push(hook, msg); err == nil {
+			if err = e.pushWith(a, hook, msg); err == nil {
 				return
 			}
 			time.Sleep(time.Second)
 		}
 		if e.au != nil {
-			e.au.AddDetail(shield.Log{Level: "warn", Module: "告警推送", Msg: channel(hook) + "推送失败（已重试 2 次）：" + err.Error(), Source: "推送", Actor: "系统", Object: channel(hook)})
+			e.au.AddDetail(shield.Log{Level: "warn", Module: "告警推送", Msg: channel(hook) + "推送失败（已重试 1 次，共 2 次尝试）：" + err.Error(), Source: "推送", Actor: "系统", Object: channel(hook)})
 		}
 	}()
 }
@@ -455,13 +467,9 @@ func ValidateHook(hook string) error {
 	return errors.New("只支持飞书（open.feishu.cn / open.larksuite.com）、企业微信（qyapi.weixin.qq.com）或钉钉（oapi.dingtalk.com）机器人地址")
 }
 
-// hooks 返回已配置的推送地址：飞书（支持环境变量兜底）、企业微信与钉钉
-func (e *Evaluator) hooks() []string {
+// hooksOf 返回给定配置中已填写的推送地址：飞书（支持环境变量兜底）、企业微信与钉钉
+func hooksOf(a store.AlertConfig) []string {
 	var out []string
-	a := store.AlertConfig{}
-	if e.cfg != nil {
-		a = e.cfg().Alert
-	}
 	if v := strings.TrimSpace(a.Webhook); v != "" {
 		out = append(out, v)
 	} else if v := strings.TrimSpace(os.Getenv("ATFF_ALERT_WEBHOOK")); v != "" {
@@ -498,8 +506,9 @@ func channel(hook string) string {
 	}
 }
 
-// push 按渠道格式推送消息：企业微信/钉钉用 msgtype/text，飞书用 msg_type/content
-func (e *Evaluator) push(hook, msg string) error {
+// pushWith 按渠道格式推送消息：企业微信/钉钉用 msgtype/text，飞书用 msg_type/content。
+// a 为本次推送使用的配置快照，签名密钥也从这里取，保证同一轮推送前后一致。
+func (e *Evaluator) pushWith(a store.AlertConfig, hook, msg string) error {
 	if err := ValidateHook(hook); err != nil {
 		return err
 	}
@@ -511,7 +520,7 @@ func (e *Evaluator) push(hook, msg string) error {
 		body = map[string]any{"msgtype": "text", "text": map[string]string{"content": text}}
 		// 钉钉机器人开启「加签」时，必须在 URL 上追加 timestamp + sign
 		if isDing(hook) {
-			if secret := e.dingSecret(); secret != "" {
+			if secret := dingSecretOf(a); secret != "" {
 				ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
 				sep := "?"
 				if strings.Contains(postURL, "?") {
@@ -523,7 +532,7 @@ func (e *Evaluator) push(hook, msg string) error {
 	default:
 		body = map[string]any{"msg_type": "text", "content": map[string]string{"text": text}}
 		// 飞书机器人开启「签名校验」时，必须带 timestamp + sign，否则返回 19021
-		if secret := e.feishuSecret(); secret != "" {
+		if secret := feishuSecretOf(a); secret != "" {
 			ts := strconv.FormatInt(time.Now().Unix(), 10)
 			body = map[string]any{
 				"timestamp": ts,
@@ -554,7 +563,7 @@ func (e *Evaluator) push(hook, msg string) error {
 			ErrMsg  string `json:"errmsg"`
 		}
 		if err := json.Unmarshal(brief, &dr); err == nil && dr.ErrCode != 0 {
-			return errors.New("返回错误 " + itoa(dr.ErrCode) + "：" + dr.ErrMsg)
+			return pushError(hook, dr.ErrCode, dr.ErrMsg)
 		}
 		return nil
 	}
@@ -565,7 +574,7 @@ func (e *Evaluator) push(hook, msg string) error {
 			ErrMsg  string `json:"errmsg"`
 		}
 		if err := json.Unmarshal(brief, &wr); err == nil && wr.ErrCode != 0 {
-			return errors.New("返回错误 " + itoa(wr.ErrCode) + "：" + wr.ErrMsg)
+			return pushError(hook, wr.ErrCode, wr.ErrMsg)
 		}
 		return nil
 	}
@@ -575,17 +584,34 @@ func (e *Evaluator) push(hook, msg string) error {
 		Msg  string `json:"msg"`
 	}
 	if err := json.Unmarshal(brief, &fb); err == nil && fb.Code != 0 {
-		return errors.New("机器人返回错误：" + fb.Msg)
+		return pushError(hook, fb.Code, fb.Msg)
 	}
 	return nil
 }
 
-// feishuSecret 飞书签名密钥：优先使用界面配置，其次环境变量
-func (e *Evaluator) feishuSecret() string {
-	if e.cfg != nil {
-		if v := strings.TrimSpace(e.cfg().Alert.FeishuSecret); v != "" {
-			return v
-		}
+// pushError 把厂商错误码翻译成可操作的排查提示，并在末尾附上原始 code / msg 便于进一步搜索。
+func pushError(hook string, code int, msg string) error {
+	var hint string
+	switch {
+	case !isWecom(hook) && !isDing(hook) && code == 19021:
+		hint = "签名校验失败：请检查飞书机器人「签名校验」密钥是否与机器人后台一致"
+	case isDing(hook) && code == 310000:
+		hint = "加签校验失败：请检查加签密钥；若机器人开启了「自定义关键词」，消息需包含该关键词，并确认出口 IP 在安全设置白名单内"
+	case isWecom(hook) && code == 93000:
+		hint = "Webhook 无效：请重新复制企业微信机器人的完整地址（含 key=）"
+	case isWecom(hook) && code == 45009:
+		hint = "推送频率超限：企业微信机器人每分钟最多 20 条，请稍后再试"
+	}
+	if hint != "" {
+		return errors.New(hint + "（错误码 " + itoa(code) + "：" + msg + "）")
+	}
+	return errors.New("返回错误 " + itoa(code) + "：" + msg)
+}
+
+// feishuSecretOf 飞书签名密钥：优先使用给定配置，其次环境变量
+func feishuSecretOf(a store.AlertConfig) string {
+	if v := strings.TrimSpace(a.FeishuSecret); v != "" {
+		return v
 	}
 	return strings.TrimSpace(os.Getenv("ATFF_ALERT_SECRET"))
 }
@@ -597,12 +623,10 @@ func feishuSign(ts, secret string) string {
 	return base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 
-// dingSecret 钉钉签名密钥：优先使用界面配置，其次环境变量
-func (e *Evaluator) dingSecret() string {
-	if e.cfg != nil {
-		if v := strings.TrimSpace(e.cfg().Alert.DingSecret); v != "" {
-			return v
-		}
+// dingSecretOf 钉钉签名密钥：优先使用给定配置，其次环境变量
+func dingSecretOf(a store.AlertConfig) string {
+	if v := strings.TrimSpace(a.DingSecret); v != "" {
+		return v
 	}
 	return strings.TrimSpace(os.Getenv("ATFF_DING_SECRET"))
 }

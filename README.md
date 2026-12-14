@@ -1,8 +1,8 @@
-# 飞牛AT力场 · AT-ForceField
+﻿# 飞牛AT力场 · AT-ForceField
 
 > 为飞牛 fnOS NAS 打造的一体化安全面板：真实系统指标、防护开关、网络与服务排障、扫描自动封禁、告警推送与操作审计，全部集中在一个页面里。
 
-![version](https://img.shields.io/badge/version-0.2.20-7c5cff?style=flat-square)
+![version](https://img.shields.io/badge/version-0.2.25-7c5cff?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-fnOS%20%2F%20Linux-2ea043?style=flat-square)
 ![go](https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white)
 ![react](https://img.shields.io/badge/React-18%20%2B%20Vite-61DAFB?style=flat-square&logo=react&logoColor=black)
@@ -52,8 +52,8 @@
 - 健康指数、磁盘、内存、分区占用、CPU 温度、硬盘温度逐项阈值告警，可单独开关监控。
 - 告警恢复通知，避免反复打扰。
 - 支持飞书 / 企业微信 / 钉钉群机器人 Webhook 与 SMTP 邮件推送，四个渠道可同时启用；设置页按选项卡配置，打开时自动定位到已配置的渠道。
-- 邮件支持自填 SMTP 服务器、端口与加密方式（SSL 465 / STARTTLS 587 / 无加密 25），可多收件人、支持无需认证的内网中继，发送失败自动重试 2 次。
-- 设置页可测试发送；Webhook 请求带签名校验、失败重试并记录日志。
+- 邮件支持自填 SMTP 服务器、端口与加密方式（SSL 465 / STARTTLS 587 / 无加密 25），可多收件人、支持无需认证的内网中继，发送失败自动重试 1 次（共 2 次尝试）。
+- 设置页可测试发送（直接用当前填写、尚未保存的内容）；Webhook 请求带签名校验，推送失败会重试 1 次并记录日志，常见错误码会给出排查提示。
 - 安全事件推送：自动封禁、异常登录、访问突增。
 
 ### 防护日志
@@ -104,6 +104,17 @@
 > 完整版本与安装包见 [Releases](https://github.com/IMGZCQ/AT-Field/releases)，最新版本会默认展开。
 
 <details open>
+<summary><b>v0.2.25</b> · 运行更省内存，推送测试更顺手</summary>
+
+- 修复长期运行时内存越用越多的问题
+- 「发送测试消息」填好机器人或邮件参数后可直接点测试
+- 推送失败时提示常见的原因（签名、关键词、IP 白名单、密钥或发送频率等）
+- 企业微信的配置提示改成与客户端实际菜单一致的路径，推送重试的说明也与实际行为一致
+- 升级可直接覆盖安装，防护设置、告警配置与历史记录都会保留
+
+</details>
+
+<details>
 <summary><b>v0.2.20</b> · 扫描防护封禁状态与列表内解封</summary>
 
 - 设置页扫描防护新增「封禁状态」列表，与白名单左右并排：宽度足够时分两列，窄屏自动叠成单列
@@ -244,7 +255,7 @@
 
 - 告警推送支持邮件：可自填 SMTP 服务器、端口与加密方式（SSL 465 / STARTTLS 587 / 无加密 25），填写账号（密码 / 授权码）与收件人后，阈值告警与安全事件同步发邮件，可与飞书 / 企业微信 / 钉钉同时使用
 - SMTP 服务器与收件人都填写后才启用；支持多个收件人（英文逗号分隔），发件人留空则用 SMTP 账号，邮件标题自动加「【飞牛AT力场】」前缀，中文标题按 RFC 2047 编码不乱码
-- 发送失败自动重试 2 次并写入防护日志；「发送测试消息」会同时测试 Webhook 与邮件，并逐项回显失败原因
+- 发送失败自动重试 1 次（共 2 次尝试）并写入防护日志；「发送测试消息」会同时测试 Webhook 与邮件，并逐项回显失败原因（含厂商错误码排查提示）
 - 邮件设置随配置导出 / 导入一起保存，导入时校验字段类型；无加密（25）方式不允许账号认证，内网中继可留空账号密码
 
 ### v0.1.82 · IPv6 归属地省级参考

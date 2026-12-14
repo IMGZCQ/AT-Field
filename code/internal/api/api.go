@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net"
@@ -93,12 +94,14 @@ type Server struct {
 	geoip    *geo.Resolver
 	web      *weblog.Collector
 	mux      *http.ServeMux
+	hub      *overviewHub
 	basePath string
 }
 
 // New 创建 handler。dist 为前端构建产物（可为 nil，仅提供 API）。
 func New(st *store.Store, coll *metrics.Collector, au *audit.Store, sec *secwatch.Watcher, ev *alert.Evaluator, web *weblog.Collector, dist fs.FS, basePath string) *Server {
 	s := &Server{store: st, coll: coll, audit: au, sec: sec, alert: ev, geoip: geo.New(), web: web, mux: http.NewServeMux(), basePath: strings.TrimSuffix(basePath, "/")}
+	s.hub = newOverviewHub(s)
 	s.routes()
 	if dist != nil {
 		s.mux.Handle("/", spaHandler(dist))
@@ -155,6 +158,8 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleStream 使用 SSE 每 2 秒推送一次总览数据（与实时采样同频），前端断线可自动回退轮询。
+// 快照由 overviewHub 统一生成：开多个面板时也只做一次 buildOverview + Marshal，
+// 不会随连接数成倍放大高频分配。
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -168,30 +173,97 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, "retry: 3000\n\n")
 	flusher.Flush()
 
-	send := func() bool {
-		raw, err := json.Marshal(s.buildOverview())
-		if err != nil {
-			return true
-		}
+	ch := s.hub.subscribe()
+	defer s.hub.unsubscribe(ch)
+
+	// 首帧立刻给一份，新开的页面不用等 2 秒节拍
+	if raw, err := json.Marshal(s.buildOverview()); err == nil {
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
-			return false
+			return
 		}
 		flusher.Flush()
-		return true
 	}
-	if !send() {
-		return
-	}
-	t := time.NewTicker(2 * time.Second)
-	defer t.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-t.C:
-			if !send() {
+		case raw, open := <-ch:
+			if !open {
 				return
 			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+// overviewHub 以固定 2 秒节拍生成一份总览快照并广播已序列化的 JSON。
+// 首个订阅者到来时才启动，最后一个离开后停止，空闲时不产生任何分配。
+type overviewHub struct {
+	s  *Server
+	mu sync.Mutex
+
+	subs   map[chan []byte]struct{}
+	stopCh chan struct{}
+}
+
+func newOverviewHub(s *Server) *overviewHub {
+	return &overviewHub{s: s, subs: map[chan []byte]struct{}{}}
+}
+
+func (h *overviewHub) subscribe() chan []byte {
+	ch := make(chan []byte, 1)
+	h.mu.Lock()
+	h.subs[ch] = struct{}{}
+	if h.stopCh == nil {
+		h.stopCh = make(chan struct{})
+		go h.loop(h.stopCh)
+	}
+	h.mu.Unlock()
+	return ch
+}
+
+// unsubscribe 注销订阅者并关闭通道；关闭与广播在同一把锁内，不会向已关闭通道发送。
+func (h *overviewHub) unsubscribe(ch chan []byte) {
+	h.mu.Lock()
+	if _, ok := h.subs[ch]; ok {
+		delete(h.subs, ch)
+		close(ch)
+	}
+	if len(h.subs) == 0 && h.stopCh != nil {
+		close(h.stopCh)
+		h.stopCh = nil
+	}
+	h.mu.Unlock()
+}
+
+func (h *overviewHub) loop(stop chan struct{}) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			raw, err := json.Marshal(h.s.buildOverview())
+			if err != nil {
+				continue
+			}
+			h.mu.Lock()
+			for ch := range h.subs {
+				// 前端消费慢时丢掉上一帧，只保证拿到最新值
+				select {
+				case <-ch:
+				default:
+				}
+				select {
+				case ch <- raw:
+				default:
+				}
+			}
+			h.mu.Unlock()
 		}
 	}
 }
@@ -332,13 +404,23 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"logs": logs, "total": total})
 }
 
-// handleAlertTest 发送一条测试告警到已配置的飞书机器人
+// handleAlertTest 发送一条测试推送。请求体可带一份配置快照：设置页会把当前填写
+// （可能尚未保存）的内容传上来，做到先测再存；不带请求体时沿用已保存的配置。
 func (s *Server) handleAlertTest(w http.ResponseWriter, r *http.Request) {
 	if s.alert == nil {
 		writeError(w, http.StatusServiceUnavailable, "告警模块未启用")
 		return
 	}
-	if err := s.alert.Test(); err != nil {
+	a := s.store.Config().Alert
+	if raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20)); len(bytes.TrimSpace(raw)) > 0 {
+		cfg := s.store.Config()
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			writeError(w, http.StatusBadRequest, "请求体格式错误")
+			return
+		}
+		a = cfg.Alert
+	}
+	if err := s.alert.TestConfig(a); err != nil {
 		s.audit.Add("warn", "告警设置", "测试推送失败："+err.Error())
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -868,12 +950,16 @@ func (s *Server) StartAutoBan() {
 				}
 				cooldown[ip] = now.Add(dur)
 				banned = append(banned, ip)
-				s.sec.Refresh()
 				s.audit.AddDetail(shield.Log{
 					Level: "warn", Module: "扫描防护", Msg: "已自动封禁疑似扫描 IP " + ip,
 					Object: ip, Source: "应用", Actor: "系统",
 					Detail: fmt.Sprintf("触发阈值=%d 次/分钟；方式=%s；时长=%s", cfg.Threshold, backend, durText),
 				})
+			}
+			// 刷新一次状态即可：Refresh 会全量巡检（nft / fail2ban / 连接表），
+			// 每封一个 IP 调一次会让一轮封禁变成几十次全量巡检。
+			if len(banned) > 0 {
+				s.sec.Refresh()
 			}
 			// 配置里的安全事件推送开关：默认关闭，开启后按轮汇总推送一条，避免逐个 IP 刷屏
 			if s.alert != nil && s.store.Config().Alert.WatchAutoBan && (len(banned) > 0 || failed > 0) {

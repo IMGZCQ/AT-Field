@@ -21,13 +21,16 @@ const (
 	procRetain         = 30 * 24 * time.Hour // 明细与采样数据同样保留 30 天
 	procMinuteKeep     = 25 * time.Hour      // 分钟桶只留最近 25 小时，更早的合并为小时桶
 	procMaxLines       = 20000
-	procMaxGap         = 120             // 采样中断超过该秒数则丢弃旧快照，避免把缺口算进一分钟
+	procMaxGap         = 120 // 采样中断超过该秒数则丢弃旧快照，避免把缺口算进一分钟
 
 	// 对端 IP 明细与进程明细同粒度：近 25 小时按分钟聚合，更早按整点小时聚合，同样保留 30 天。
 	procPeerRetain   = 30 * 24 * time.Hour
 	procPeerTop      = 20   // 小时桶中每进程保留的对端 IP 数
 	procPeerKeep     = 40   // 每分钟每进程的对端 IP 上限，跨分钟时裁剪
 	procPeerMaxLines = 5000 // 文件行上限（25 小时分钟行 + 30 天小时行），超过就重写裁剪
+	// procPeerMaxEntries 是对端明细（分钟桶 + 小时桶）的全局条目上限，
+	// 防止大量唯一 IP 被扫描时把 25 小时/30 天的明细撑成上百 MB。
+	procPeerMaxEntries = 20000
 )
 
 // ProcPeerRetention 对端 IP 明细的保留期（接口层用于判断是否只覆盖部分时限）
@@ -91,7 +94,9 @@ type ProcTraffic struct {
 
 	mu       sync.RWMutex
 	started  bool
-	snapshot map[string][2]uint64 // socket key -> 上次累计 [sent, recv]
+	snapshot map[string][2]uint64   // socket key -> 上次累计 [sent, recv]
+	spare    map[string][2]uint64   // 下一轮复用的空 map，避免每 5 秒重建
+	sockBuf  []system.SocketTraffic // 复用的 socket 列表底层数组
 	lastSnap int64
 	cur      map[string]*procAgg // 本分钟累计
 	curStart int64
@@ -316,7 +321,10 @@ func (p *ProcTraffic) Peers(name string, window time.Duration, top int) ([]ProcP
 
 // sample 读一次全部 socket 的累计字节，与上次快照差分后累加到进程
 func (p *ProcTraffic) sample() {
-	socks, ok := system.TrafficSockets()
+	socks, ok := system.TrafficSocketsInto(p.sockBuf)
+	if ok {
+		p.sockBuf = socks
+	}
 	now := time.Now().Unix()
 
 	// 每分钟刷新一次监听端口表，用于区分入站与主动外连；读不到时按端口大小兜底。
@@ -344,7 +352,13 @@ func (p *ProcTraffic) sample() {
 	if p.lastSnap > 0 && now-p.lastSnap > procMaxGap {
 		p.snapshot = map[string][2]uint64{}
 	}
-	next := make(map[string][2]uint64, len(socks))
+	// 复用上一轮的快照 map（清空后重填），避免每 5 秒重建一张几千项的 map
+	next := p.spare
+	if next == nil {
+		next = make(map[string][2]uint64, len(socks))
+	} else {
+		clear(next)
+	}
 	for _, s := range socks {
 		cur := [2]uint64{s.Sent, s.Recv}
 		next[s.Key] = cur
@@ -372,6 +386,7 @@ func (p *ProcTraffic) sample() {
 		a.tx += int64(dtx)
 		p.addPeerLocked(s.Process, s, drx, dtx)
 	}
+	p.spare = p.snapshot
 	p.snapshot = next
 	p.lastSnap = now
 	p.updated = now
@@ -467,6 +482,79 @@ func (p *ProcTraffic) trimPeersLocked() {
 			continue
 		}
 		p.curPeer[proc] = topPeerMap(m, procPeerKeep)
+	}
+}
+
+// trimPeerTotalLocked 限制对端明细的全局条目数：先压缩较旧分钟桶里每进程保留的
+// IP 数，仍超限则从最旧的分钟桶整桶丢弃，最后处理小时桶。只降低明细精度，
+// 不改变时间窗口与接口语义。
+func (p *ProcTraffic) trimPeerTotalLocked() {
+	total := 0
+	for _, procs := range p.peerMinute {
+		for _, m := range procs {
+			total += len(m)
+		}
+	}
+	for _, procs := range p.peerHour {
+		for _, m := range procs {
+			total += len(m)
+		}
+	}
+	if total <= procPeerMaxEntries {
+		return
+	}
+	shrink := func(bucket map[string]map[string]*peerAgg, keep int) {
+		for proc, m := range bucket {
+			if len(m) <= keep {
+				continue
+			}
+			total -= len(m)
+			nm := topPeerMap(m, keep)
+			bucket[proc] = nm
+			total += len(nm)
+		}
+	}
+	drop := func(bucket map[int64]map[string]map[string]*peerAgg, key int64) {
+		for _, m := range bucket[key] {
+			total -= len(m)
+		}
+		delete(bucket, key)
+	}
+
+	mts := make([]int64, 0, len(p.peerMinute))
+	for ts := range p.peerMinute {
+		mts = append(mts, ts)
+	}
+	sort.Slice(mts, func(i, j int) bool { return mts[i] < mts[j] })
+	for _, ts := range mts {
+		if total <= procPeerMaxEntries {
+			return
+		}
+		shrink(p.peerMinute[ts], 5)
+	}
+	for _, ts := range mts {
+		if total <= procPeerMaxEntries {
+			return
+		}
+		drop(p.peerMinute, ts)
+	}
+
+	hts := make([]int64, 0, len(p.peerHour))
+	for h := range p.peerHour {
+		hts = append(hts, h)
+	}
+	sort.Slice(hts, func(i, j int) bool { return hts[i] < hts[j] })
+	for _, h := range hts {
+		if total <= procPeerMaxEntries {
+			return
+		}
+		shrink(p.peerHour[h], 5)
+	}
+	for _, h := range hts {
+		if total <= procPeerMaxEntries {
+			return
+		}
+		drop(p.peerHour, h)
 	}
 }
 
@@ -643,6 +731,7 @@ func (p *ProcTraffic) pruneLocked(now int64) {
 			delete(p.peerHour, h)
 		}
 	}
+	p.trimPeerTotalLocked()
 }
 
 // appendLineLocked 写入一行的分钟增量（每分钟一次，写后立即 flush）

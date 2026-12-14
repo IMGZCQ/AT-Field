@@ -629,6 +629,9 @@ func (c *Collector) addLineLocked(line string) {
 	if !ok {
 		return
 	}
+	// ip/path/code 都是整块日志文本的子串，会被存进小时桶当 key 保留几十小时；
+	// 直接引用子串会让每个桶钉住整块日志文本，这里先拷出来切断引用。
+	ip, path, code = strings.Clone(ip), strings.Clone(path), strings.Clone(code)
 	hour := ts.Truncate(time.Hour).Unix()
 	if hour != c.hour || c.bucket == nil {
 		c.saveLocked()
@@ -1030,6 +1033,9 @@ func (c *Collector) rebuildFromLog(path string) (int, error) {
 		line, err := r.ReadString('\n')
 		if line != "" {
 			if ts, ip, p, code, ok := c.parseLine(line); ok {
+				// 与 addLineLocked 保持一致：字段都是整行字符串的子串，
+				// 会被存进按小时的桶里，先拷出来避免钉住整块日志文本。
+				ip, p, code = strings.Clone(ip), strings.Clone(p), strings.Clone(code)
 				h := ts.Truncate(time.Hour).Unix()
 				if buckets[h] == nil {
 					buckets[h] = newBucket(h)

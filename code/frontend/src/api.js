@@ -39,7 +39,8 @@ export const api = {
     request('/api/net/connections/kill', { method: 'POST', body: JSON.stringify({ local, remote }) }),
   logs: (params = {}) => request('/api/logs?' + new URLSearchParams({ n: 50, ...params }).toString()),
   alerts: (n = 20) => request(`/api/alerts?n=${n}`),
-  alertTest: () => request('/api/alert/test', { method: 'POST' }),
+  alertTest: (cfg) =>
+    request('/api/alert/test', { method: 'POST', body: cfg ? JSON.stringify(cfg) : undefined }),
   diagnosticsUrl: () => base + '/api/diagnostics',
   getConfig: () => request('/api/config'),
   saveConfig: (cfg) =>

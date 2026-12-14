@@ -353,6 +353,10 @@ func scanFailedLogins(win time.Duration) FailScan {
 		if ip == "" {
 			return
 		}
+		// ip / user 是 lastb / journalctl 整份输出的子串，会作为 failStore 的
+		// 长期 key（保留 30 天）和审计事件字段保存；直接引用会让每条记录
+		// 钉住整份命令输出，这里先拷出来切断引用。
+		ip, user = strings.Clone(ip), strings.Clone(user)
 		count++
 		it, ok := agg[ip]
 		if !ok {

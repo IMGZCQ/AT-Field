@@ -20,6 +20,10 @@ const (
 	failRetainDays = 30
 	failRetain     = failRetainDays * 24 * time.Hour
 	failMaxLines   = 20000
+	// failMaxEntries 是「分钟×IP」条目的硬上限。它必须明显小于 failMaxLines：
+	// 整文件重写后行数就等于条目数，若条目数能越过行数上限，下一次 Ingest 又会
+	// 触发一次整文件重写，形成每轮都重写的问题。
+	failMaxEntries = 15000
 )
 
 type failHit struct {
@@ -79,9 +83,34 @@ func (s *failStore) load() {
 		}
 	}
 	_ = f.Close()
-	if dup || s.lines > failMaxLines {
+	if dup || s.lines > failMaxLines || s.trimLocked() {
 		s.writeAll()
 	}
+}
+
+// trimLocked 把「分钟×IP」条目裁到上限，从最旧的分钟桶开始整桶丢弃，
+// 返回是否发生了裁剪（调用方据此重写文件，保证磁盘与内存一致）。
+func (s *failStore) trimLocked() bool {
+	total := 0
+	for _, m := range s.data {
+		total += len(m)
+	}
+	if total <= failMaxEntries {
+		return false
+	}
+	keys := make([]int64, 0, len(s.data))
+	for ts := range s.data {
+		keys = append(keys, ts)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	for _, ts := range keys {
+		if total <= failMaxEntries {
+			break
+		}
+		total -= len(s.data[ts])
+		delete(s.data, ts)
+	}
+	return true
 }
 
 // upsert 合并一条分钟记录，返回是否改变了已有值。
@@ -124,23 +153,26 @@ func (s *failStore) Ingest(events []Event) {
 		if time.Since(time.Unix(e.Time, 0)) > failRetain {
 			continue
 		}
+		// Object 是 lastb / journalctl 整份输出的子串，作为长期 key 保留 30 天；
+		// 先拷一份，避免每条失败记录都钉住整份命令输出。
+		ip := strings.Clone(e.Object)
 		ts := e.Time / 60 * 60
 		m := group[ts]
 		if m == nil {
 			m = map[string]*failHit{}
 			group[ts] = m
 		}
-		h := m[e.Object]
+		h := m[ip]
 		if h == nil {
-			h = &failHit{TS: ts, IP: e.Object, First: e.Time, Last: e.Time}
-			m[e.Object] = h
+			h = &failHit{TS: ts, IP: ip, First: e.Time, Last: e.Time}
+			m[ip] = h
 		}
 		h.N++
 		if e.Time < h.First {
 			h.First = e.Time
 		}
 		if e.Time >= h.Last {
-			h.Last, h.User = e.Time, eventUser(e.Msg)
+			h.Last, h.User = e.Time, strings.Clone(eventUser(e.Msg))
 		}
 	}
 
@@ -171,7 +203,8 @@ func (s *failStore) Ingest(events []Event) {
 		_ = s.w.Flush()
 	}
 	s.lines += written
-	if removed || s.lines > failMaxLines {
+	trimmed := s.trimLocked()
+	if removed || trimmed || s.lines > failMaxLines {
 		s.writeAll()
 	}
 }
@@ -228,8 +261,12 @@ func (s *failStore) Backfill(logs []shield.Log) {
 	cut := now - int64(failRetain/time.Second)
 	group := map[int64]map[string]*failHit{}
 	for _, e := range logs {
-		ip := eventIP(e)
-		if e.Module != "SSH 防护" || ip == "" || e.Time <= 0 || e.Time < cut {
+		if e.Module != "SSH 防护" || e.Time <= 0 || e.Time < cut {
+			continue
+		}
+		// 审计记录的 Msg/Object 同样是解析结果的子串，拷一份再长期保存。
+		ip := strings.Clone(eventIP(e))
+		if ip == "" {
 			continue
 		}
 		ts := e.Time / 60 * 60
@@ -248,7 +285,7 @@ func (s *failStore) Backfill(logs []shield.Log) {
 			h.First = e.Time
 		}
 		if e.Time >= h.Last {
-			h.Last, h.User = e.Time, eventUser(e.Msg)
+			h.Last, h.User = e.Time, strings.Clone(eventUser(e.Msg))
 		}
 	}
 
@@ -271,7 +308,7 @@ func (s *failStore) Backfill(logs []shield.Log) {
 		_ = s.w.Flush()
 	}
 	s.lines += written
-	if s.lines > failMaxLines {
+	if s.lines > failMaxLines || s.trimLocked() {
 		s.writeAll()
 	}
 }

@@ -5,13 +5,17 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
@@ -35,6 +39,7 @@ func main() {
 
 	// 给 Go 堆设软上限：接近时 GC 提前介入，避免长期运行后 RSS 停留在历史峰值。
 	// 只是回收策略，不会因超过上限就杀进程（除非活跃数据本身就超过）。
+	// 注意它只约束 GC 目标，不约束 RSS；把空闲页真正交还内核靠下面的定时归还。
 	debug.SetMemoryLimit(256 << 20)
 
 	st, err := store.Open()
@@ -94,20 +99,34 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// 每 30 分钟把空闲堆页归还系统：GC 回收后 Go 不会立刻退还内存，
-	// 定时归还一次可让面板里的 RSS 回落，不影响任何活跃数据。
+	// 每 10 分钟主动把空闲堆页交还内核。Go 的 scavenger 在低分配率下几乎不归还，
+	// 只靠 GC 会让 RSS 一路追着累计分配量涨；FreeOSMemory 会做一次 GC 再 scavenge
+	// 全部空闲 span。日志同时记录归还前后的真实 VmRSS，归还是否生效一眼可查。
 	go func() {
-		t := time.NewTicker(30 * time.Minute)
+		t := time.NewTicker(10 * time.Minute)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
+				var ms runtime.MemStats
+				runtime.ReadMemStats(&ms)
+				idle := ms.HeapIdle - ms.HeapReleased
+				if idle < 8<<20 {
+					log.Printf("内存巡检: 无待归还空闲页 (idle=%dMB rss=%s)", idle>>20, currentRSS())
+					continue
+				}
+				before := currentRSS()
 				debug.FreeOSMemory()
+				runtime.ReadMemStats(&ms)
+				log.Printf("内存归还: idle=%dMB → HeapAlloc=%dMB rss=%s → %s",
+					idle>>20, ms.HeapAlloc>>20, before, currentRSS())
 			}
 		}
 	}()
+
+	startPprof(ctx)
 
 	api.Version = Version
 	handler := api.New(st, coll, au, sec, evaluator, web, frontend.Dist(), config.BasePath())
@@ -118,7 +137,7 @@ func main() {
 
 	listeners := make([]net.Listener, 0, 2)
 	if runtime.GOOS != "windows" {
-		ln, err := listenUnix(config.SockPath())
+		ln, err := listenUnix(config.SockPath(), 0o666)
 		if err != nil {
 			log.Fatalf("Unix socket 监听失败 %s: %v", config.SockPath(), err)
 		}
@@ -158,16 +177,81 @@ func main() {
 	_ = os.Remove(config.SockPath())
 }
 
-// listenUnix 重建 socket 文件并放开权限，便于统一网关以其他用户访问
-func listenUnix(path string) (net.Listener, error) {
+// listenUnix 重建 socket 文件并设置权限，便于统一网关以其他用户访问
+func listenUnix(path string, perm os.FileMode) (net.Listener, error) {
 	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(path, 0o666); err != nil {
+	if err := os.Chmod(path, perm); err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
 	return ln, nil
+}
+
+// startPprof 在独立监听上暴露运行时诊断接口（堆分配来源、goroutine 栈、CPU 采样）。
+// 只挂在本机可达的位置：unix socket（仅属主/root 可读）或 Windows 回环端口，
+// 既不占用面板端口，fnOS 统一网关也转发不到这里。
+func startPprof(ctx context.Context) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	// /debug/memstats 输出堆的各段字节数，配合上面的「内存归还」日志可判断
+	// 空闲页是留在 HeapIdle 里没归还，还是已归还（HeapReleased）但内核 RSS 不降。
+	mux.HandleFunc("/debug/memstats", func(w http.ResponseWriter, r *http.Request) {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		fmt.Fprintf(w, `{"heapAlloc":%d,"heapInuse":%d,"heapIdle":%d,"heapReleased":%d,"heapSys":%d,"totalAlloc":%d,"sys":%d,"numGC":%d,"rss":"%s"}`+"\n",
+			ms.HeapAlloc, ms.HeapInuse, ms.HeapIdle, ms.HeapReleased, ms.HeapSys,
+			ms.TotalAlloc, ms.Sys, ms.NumGC, currentRSS())
+	})
+
+	var (
+		ln  net.Listener
+		err error
+	)
+	if runtime.GOOS == "windows" {
+		ln, err = net.Listen("tcp", "127.0.0.1:9972")
+	} else {
+		ln, err = listenUnix(filepath.Join(config.Root(), "debug.sock"), 0o600)
+	}
+	if err != nil {
+		log.Printf("诊断接口启动失败（不影响主服务）: %v", err)
+		return
+	}
+
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("诊断接口异常: %v", err)
+		}
+	}()
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	log.Printf("诊断接口: %s", ln.Addr())
+}
+
+// currentRSS 读 /proc/self/status 里的 VmRSS，用来验证归还动作是否真的还给了内核。
+// 非 Linux 或读取失败时返回 n/a（不影响任何功能）。
+func currentRSS() string {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return "n/a"
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "VmRSS:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "VmRSS:"))
+		}
+	}
+	return "n/a"
 }

@@ -579,14 +579,18 @@ var (
 // TrafficSockets 用 ss -tinp 采集当前已建立 TCP 连接的内核累计字节数。
 // 这里只做全量快照，差值计算交给调用方；取不到进程归属的连接会被跳过，
 // 因为无法归因到具体进程。第二个返回值为 false 表示采集失败（而不是没有连接）。
-func TrafficSockets() ([]SocketTraffic, bool) {
+func TrafficSockets() ([]SocketTraffic, bool) { return TrafficSocketsInto(nil) }
+
+// TrafficSocketsInto 与 TrafficSockets 相同，但复用调用方传入的切片底层数组：
+// 采样间隔只有几秒，复用能把每条连接的结构体内存留在原地，减少长期运行时的堆分配。
+func TrafficSocketsInto(dst []SocketTraffic) ([]SocketTraffic, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	out, err := runCmd(ctx, "ss", "-tinp")
 	if err != nil && strings.TrimSpace(out) == "" {
 		return nil, false
 	}
-	list := make([]SocketTraffic, 0, 64)
+	list := dst[:0]
 	cur := -1
 	for _, line := range strings.Split(out, "\n") {
 		if line == "" || strings.HasPrefix(line, "State") || strings.HasPrefix(line, "Netid") || strings.HasPrefix(line, "Recv-Q") {
@@ -623,11 +627,14 @@ func TrafficSockets() ([]SocketTraffic, bool) {
 			peer = ""
 		}
 		list = append(list, SocketTraffic{
-			Key:       f[3] + "|" + f[4] + "|" + strconv.Itoa(pid),
-			Process:   name,
+			Key: f[3] + "|" + f[4] + "|" + strconv.Itoa(pid),
+			// name / peer 都是 ss 输出大字符串的子串。进程名会作为 key 长期存在
+			// 分钟/小时桶里，若直接引用子串，每个桶都会钉住一整份 ss 输出
+			// （实测让 live heap 涨到上百 MB）。这里按字段拷贝，切断引用。
+			Process:   strings.Clone(name),
 			PID:       pid,
 			LocalPort: local,
-			PeerIP:    peer,
+			PeerIP:    strings.Clone(peer),
 			PeerPort:  pport,
 		})
 		cur = len(list) - 1
