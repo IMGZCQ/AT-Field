@@ -2,7 +2,7 @@
 
 > 为飞牛 fnOS NAS 打造的一体化安全面板：真实系统指标、防护开关、网络与服务排障、扫描自动封禁、告警推送与操作审计，全部集中在一个页面里。
 
-![version](https://img.shields.io/badge/version-0.2.25-7c5cff?style=flat-square)
+![version](https://img.shields.io/badge/version-0.2.26-7c5cff?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-fnOS%20%2F%20Linux-2ea043?style=flat-square)
 ![go](https://img.shields.io/badge/Go-1.22-00ADD8?style=flat-square&logo=go&logoColor=white)
 ![react](https://img.shields.io/badge/React-18%20%2B%20Vite-61DAFB?style=flat-square&logo=react&logoColor=black)
@@ -44,7 +44,7 @@
 
 ### 防护 · 扫描防护与自动封禁
 - 三个可独立开关的防护项：AT 力场、入侵检测、数据加固。
-- **扫描防护**：阈值（默认 10 次 / 分钟）触发自动封禁，时长可选；优先调用 fail2ban，未安装时自动使用 nft 自建封禁表兜底。
+- **扫描防护**：阈值（默认 10 次 / 分钟）触发自动封禁，时长可选；手动 / 自动封禁统一写入本应用持久化的 nft 封禁表，应用或主机重启、飞牛防火墙重载后自动按剩余时长恢复；仅系统缺少 nft 时回退 fail2ban。
 - **白名单**：支持 IP / CIDR，命中后不会自动封禁；新增单个 IP 时会自动解封其已有封禁。白名单最多 50 条，不允许 `/0` 这类全网段。
 - 回环、内网、链路本地与 CGNAT（`100.64.0.0/10`，Tailscale 等隧道常用）地址自动跳过，避免误伤自己。
 
@@ -104,6 +104,15 @@
 > 完整版本与安装包见 [Releases](https://github.com/IMGZCQ/AT-Field/releases)，最新版本会默认展开。
 
 <details open>
+<summary><b>v0.2.26</b> · 封禁持久化与新版本提示</summary>
+
+- 手动 / 扫描防护封禁统一写入本应用 nft 封禁表并持久化记录，应用或主机重启、飞牛防火墙重载后按剩余时长自动恢复封禁
+- 封禁名单合并显示 nft 与 fail2ban 并去重，解封时同步清理 fail2ban 中的同名封禁；仅系统缺少 nft 时回退 fail2ban
+- 关于页与侧栏「关于」行新增新版本提示，发现新版本时可点击前往发布页查看
+
+</details>
+
+<details>
 <summary><b>v0.2.25</b> · 运行更省内存，推送测试更顺手</summary>
 
 - 修复长期运行时内存越用越多的问题

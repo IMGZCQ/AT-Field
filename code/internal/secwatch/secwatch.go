@@ -81,17 +81,18 @@ var (
 type Watcher struct {
 	au   *audit.Store
 	fail *failStore
+	bans *banStore
 
 	mu        sync.RWMutex
 	state     State
 	lastEvent int64
-	nftUsed   bool // 是否曾用 nft 兜底封禁过，用于识别规则被外部清空
+	nftUsed   bool // 是否曾用 nft 封禁过，用于识别规则被外部清空
 }
 
 // NewWatcher 创建巡检器。dataDir 用于持久化失败登录历史（lastb / journalctl
-// 只覆盖系统日志保留期，界面承诺的 30 天要靠本地历史补齐）。
+// 只覆盖系统日志保留期，界面承诺的 30 天要靠本地历史补齐）与封禁记录。
 func NewWatcher(au *audit.Store, dataDir string) *Watcher {
-	w := &Watcher{au: au, fail: openFailStore(dataDir)}
+	w := &Watcher{au: au, fail: openFailStore(dataDir), bans: openBanStore(dataDir)}
 	if au != nil {
 		w.fail.Backfill(au.List(0))
 	}
@@ -232,40 +233,55 @@ func (w *Watcher) Refresh() State {
 		st.Real = true
 	}
 	bans := make([]BanInfo, 0, 8)
-	bannedTotal := 0
+	banIndex := make(map[string]int, 8)
+	mergeBan := func(b BanInfo) {
+		if i, ok := banIndex[b.IP]; ok {
+			// 同一 IP 同时出现在两种后端时，优先保留本应用 nft 记录（带剩余时间）
+			if bans[i].Backend != "nft" && b.Backend == "nft" {
+				bans[i] = b
+			}
+			return
+		}
+		banIndex[b.IP] = len(bans)
+		bans = append(bans, b)
+	}
+	f2bBanned := 0
 	if on, count, list := scanFail2Ban(); on {
 		st.Fail2BanOn = on
-		bannedTotal = count
+		f2bBanned = count
 		for _, ip := range list {
-			bans = append(bans, BanInfo{IP: ip, Backend: "fail2ban"})
+			mergeBan(BanInfo{IP: ip, Backend: "fail2ban"})
 		}
 		st.Real = true
 	}
-	// nft 兜底封禁：fail2ban 不可用时由本应用维护独立封禁表 inet atff
-	if !st.Fail2BanOn {
-		existed := nftTableExists()
-		if err := nftEnsure(); err == nil {
-			st.NftBanOn = true
-			st.Real = true
-			if !existed {
-				if w.nftUsedBefore() {
-					events = append(events, Event{
-						Time: time.Now().Unix(), Level: "warn", Module: "IP 封禁",
-						Msg:    "nft 封禁规则被外部清空，已自动重建",
-						Object: "inet " + nftTable,
-						Detail: "表=inet " + nftTable + "；集合=ban4/ban6；来源=巡检",
-					})
-				}
-				w.setNftUsed()
+	// 本应用 nft 封禁表：手动 / 扫描防护封禁统一走这里，并在应用重启、主机重启
+	// 或 nft 规则被飞牛防火墙重载清空后，按持久化记录自动恢复剩余封禁。
+	existed := nftTableExists()
+	if err := nftEnsure(); err == nil {
+		st.NftBanOn = true
+		st.Real = true
+		if !existed {
+			if w.nftUsedBefore() {
+				events = append(events, Event{
+					Time: time.Now().Unix(), Level: "warn", Module: "IP 封禁",
+					Msg:    "nft 封禁规则被外部清空，已自动重建",
+					Object: "inet " + nftTable,
+					Detail: "表=inet " + nftTable + "；集合=ban4/ban6；来源=巡检",
+				})
 			}
-			nftList := nftBans()
-			bannedTotal += len(nftList)
-			bans = append(bans, nftList...)
+			w.setNftUsed()
+		}
+		w.reconcileBans()
+		for _, b := range nftBans() {
+			mergeBan(b)
 		}
 	}
 	if len(bans) > 0 {
 		st.Bans = bans
-		st.Banned = bannedTotal
+		st.Banned = len(bans)
+		if f2bBanned > st.Banned {
+			st.Banned = f2bBanned
+		}
 		for _, b := range bans {
 			st.BannedIPs = append(st.BannedIPs, b.IP)
 		}
@@ -704,41 +720,103 @@ func (w *Watcher) setNftUsed() {
 	w.mu.Unlock()
 }
 
-// SetBanned 封禁（ban=true）或解封指定 IP，返回实际使用的后端（fail2ban / nft）。
+// reconcileBans 把持久化封禁记录与 nft 封禁表对齐：表被清空、主机重启或
+// 应用重启后，按剩余时长把缺失的 IP 重新写回内核，返回恢复的条数。
+func (w *Watcher) reconcileBans() int {
+	if w.bans == nil {
+		return 0
+	}
+	now := time.Now().Unix()
+	records := w.bans.active(now)
+	if len(records) == 0 {
+		return 0
+	}
+	have := make(map[string]bool, len(records))
+	for _, b := range nftBans() {
+		have[b.IP] = true
+	}
+	restored := 0
+	for _, r := range records {
+		if have[r.IP] {
+			continue
+		}
+		remain := r.Until - now
+		if remain <= 0 {
+			continue
+		}
+		if err := nftBanRemaining(r.IP, time.Duration(remain)*time.Second); err == nil {
+			restored++
+		}
+	}
+	return restored
+}
+
+// SetBanned 封禁（ban=true）或解封指定 IP，返回实际使用的后端（nft / fail2ban）。
 // dur 为封禁时长；解封时忽略该参数。
-// 优先 fail2ban；未安装时改用本应用自建的 nft 兜底封禁表。
+// 本应用发起的封禁优先写入自建 nft 封禁表并落盘持久化，确保重启或防火墙重载后
+// 仍能按剩余时长恢复；仅在系统没有 nft 时才退回 fail2ban。
 func (w *Watcher) SetBanned(ip string, ban bool, dur time.Duration) (string, error) {
 	ip = strings.TrimSpace(ip)
 	if err := banAddressAllowed(ip); err != nil {
 		return "", err
 	}
-	if jail, err := jailName(); err == nil {
-		if ban {
+	if ban {
+		if !NftAvailable() {
+			jail, err := jailName()
+			if err != nil {
+				return "", err
+			}
 			if err := fail2banBan(jail, ip, dur); err != nil {
 				return "", err
 			}
 			return "fail2ban", nil
 		}
-		if _, ok := run(6*time.Second, "fail2ban-client", "set", jail, "unbanip", ip); !ok {
-			return "", errors.New("fail2ban 执行失败，请确认 fail2ban 服务正在运行")
-		}
-		return "fail2ban", nil
-	}
-	if ban {
 		if err := nftBan(ip, dur); err != nil {
 			return "", err
+		}
+		if w.bans != nil {
+			if err := w.bans.set(ip, time.Now().Add(dur).Unix()); err != nil {
+				_ = nftUnban(ip)
+				return "", errors.New("保存封禁记录失败：" + err.Error())
+			}
 		}
 		w.setNftUsed()
 		return "nft", nil
 	}
-	if err := nftUnban(ip); err != nil {
+	if NftAvailable() {
+		existed := nftHasIP(ip)
+		if err := nftUnban(ip); err != nil {
+			return "", err
+		}
+		hadRecord := false
+		if w.bans != nil {
+			hadRecord, _ = w.bans.remove(ip)
+		}
+		// 兼容旧版本写入 fail2ban 的封禁：顺手清理，失败不影响解封结果
+		removedF2B := false
+		if jail, err := jailName(); err == nil {
+			if _, ok := run(6*time.Second, "fail2ban-client", "set", jail, "unbanip", ip); ok {
+				removedF2B = true
+			}
+		}
+		if !existed && !hadRecord && removedF2B {
+			return "fail2ban", nil
+		}
+		return "nft", nil
+	}
+	jail, err := jailName()
+	if err != nil {
 		return "", err
 	}
-	return "nft", nil
+	if _, ok := run(6*time.Second, "fail2ban-client", "set", jail, "unbanip", ip); !ok {
+		return "", errors.New("fail2ban 执行失败，请确认 fail2ban 服务正在运行")
+	}
+	return "fail2ban", nil
 }
 
 // fail2banBan 按指定时长封禁：fail2ban 的封禁时长由 jail 的 bantime 决定，
 // 因此先临时改写 bantime，封禁后立即恢复原值，避免影响 fail2ban 自身的自动封禁策略。
+// 注意：fail2ban 不会为普通 ticket 固化 bantime，恢复后可能提前解封，仅在无 nft 时兜底使用。
 func fail2banBan(jail, ip string, dur time.Duration) error {
 	orig, known := fail2banBantime(jail)
 	if dur >= time.Second {

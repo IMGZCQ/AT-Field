@@ -5,10 +5,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -28,6 +30,7 @@ import (
 	"atforcefield/internal/shield"
 	"atforcefield/internal/store"
 	"atforcefield/internal/system"
+	"atforcefield/internal/update"
 	"atforcefield/internal/weblog"
 )
 
@@ -96,6 +99,11 @@ type Server struct {
 	mux      *http.ServeMux
 	hub      *overviewHub
 	basePath string
+
+	updateMu  sync.Mutex
+	updateRes update.Result
+	updateAt  time.Time
+	updateErr error
 }
 
 // New 创建 handler。dist 为前端构建产物（可为 nil，仅提供 API）。
@@ -111,6 +119,7 @@ func New(st *store.Store, coll *metrics.Collector, au *audit.Store, sec *secwatc
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
+	s.mux.HandleFunc("GET /api/update", s.handleUpdate)
 	s.mux.HandleFunc("GET /api/stream", s.handleStream)
 	s.mux.HandleFunc("GET /api/health/history", s.handleHistory)
 	s.mux.HandleFunc("GET /api/net", s.handleNet)
@@ -155,6 +164,48 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.buildOverview())
+}
+
+// 版本检测结果的内存缓存时长：成功缓存 6 小时，失败 5 分钟后重试，
+// 避免每次打开面板都访问外网，也不会在网络不通时反复等待。
+const (
+	updateOKTTL   = 6 * time.Hour
+	updateFailTTL = 5 * time.Minute
+)
+
+// handleUpdate 检测是否有新版本并返回版本信息，只做提示，不下载也不执行更新。
+func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
+	res, err := s.checkUpdate()
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "检测新版本失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) checkUpdate() (update.Result, error) {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	if !s.updateAt.IsZero() {
+		ttl := updateOKTTL
+		if s.updateErr != nil {
+			ttl = updateFailTTL
+		}
+		if time.Since(s.updateAt) < ttl {
+			return s.updateRes, s.updateErr
+		}
+	}
+	// 用独立的超时上下文：即使前端提前断开，也把这次结果写进缓存
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := update.Check(ctx, Version)
+	if err != nil {
+		log.Printf("检测新版本失败: %v", err)
+	}
+	s.updateAt = time.Now()
+	s.updateRes = res
+	s.updateErr = err
+	return res, err
 }
 
 // handleStream 使用 SSE 每 2 秒推送一次总览数据（与实时采样同频），前端断线可自动回退轮询。
@@ -850,16 +901,18 @@ func netWindow(r *http.Request) time.Duration {
 
 // banBackend 当前实际生效的封禁后端
 func banBackend(sec secwatch.State) string {
-	if sec.Fail2BanOn {
+	switch {
+	case sec.Fail2BanOn && sec.NftBanOn:
+		return "nft+fail2ban"
+	case sec.Fail2BanOn:
 		return "fail2ban"
-	}
-	if sec.NftBanOn {
+	case sec.NftBanOn:
 		return "nft"
 	}
 	return ""
 }
 
-// handleIPBan 立即通过 fail2ban 封禁指定 IP
+// handleIPBan 立即封禁指定 IP（写入本应用持久化的 nft 封禁表，缺少 nft 时回退 fail2ban）
 func (s *Server) handleIPBan(w http.ResponseWriter, r *http.Request) {
 	s.ipAction(w, r, true)
 }

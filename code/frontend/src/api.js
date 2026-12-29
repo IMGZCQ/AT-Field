@@ -19,6 +19,7 @@ async function request(path, options) {
 
 export const api = {
   overview: () => request('/api/overview'),
+  update: () => request('/api/update'),
   streamUrl: () => base + '/api/stream',
   history: (range = '7d') => request(`/api/health/history?range=${range}`),
   net: (range = '1h') => request(`/api/net?range=${range}`),

@@ -175,6 +175,39 @@ func nftBan(ip string, timeout time.Duration) error {
 	return nil
 }
 
+// nftBanRemaining 按剩余时长写入封禁元素（用于重启 / 规则被清空后的恢复）
+func nftBanRemaining(ip string, timeout time.Duration) error {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return errors.New("IP 地址不合法")
+	}
+	if timeout < time.Second {
+		return errors.New("封禁时长已到期")
+	}
+	set := nftSetOf(parsed)
+	dur := strconv.Itoa(int(timeout/time.Second)) + "s"
+	_, err := nftRun("add", "element", "inet", nftTable, set, "{", ip, "timeout", dur, "}")
+	return err
+}
+
+// nftHasIP 判断 IP 当前是否在 nft 封禁集合中
+func nftHasIP(ip string) bool {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return false
+	}
+	list, err := nftListSet(nftSetOf(parsed))
+	if err != nil {
+		return false
+	}
+	for _, b := range list {
+		if b.IP == ip {
+			return true
+		}
+	}
+	return false
+}
+
 // nftUnban 从封禁集合中移除 IP（不存在时视为成功）
 func nftUnban(ip string) error {
 	parsed := net.ParseIP(ip)

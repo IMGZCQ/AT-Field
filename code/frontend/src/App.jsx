@@ -1669,7 +1669,7 @@ function Network({ data }) {
   const bans = net?.bans || []
   const banMap = new Map(bans.map((b) => [b.ip, b]))
   const bannedSet = new Set([...banned, ...bans.map((b) => b.ip)])
-  const banBackendName = net?.banBackend === 'fail2ban' ? 'fail2ban' : net?.banBackend === 'nft' ? 'nft 本应用' : '—'
+  const banBackendName = net?.banBackend === 'nft+fail2ban' ? 'nft / fail2ban' : net?.banBackend === 'fail2ban' ? 'fail2ban' : net?.banBackend === 'nft' ? 'nft 本应用' : '—'
   const publicPorts = ports.filter((p) => p.public).length
   const activeSvcs = svcs.filter((s) => s.active).length
   const rangeText = ({ '1h': '1 小时', '1d': '24 小时', '7d': '7 天', '30d': '30 天' })[range] || '24 小时'
@@ -1964,8 +1964,8 @@ function Network({ data }) {
             ))}
         </div>
         <p className="about-text" style={{ marginTop: 12, fontSize: 13 }}>
-          失败登录明细来自 lastb / journalctl，并与本地保留 30 天的历史记录合并（跟随右上角时限选择：{rangeText}，按次数排序，最多 10 条）；封禁名单优先来自 fail2ban，
-          未安装 fail2ban 时由本应用用 nft 独立封禁表拦截（封禁时长可选 1 小时 / 24 小时 / 一周 / 一年，到期由内核自动解封）。
+          失败登录明细来自 lastb / journalctl，并与本地保留 30 天的历史记录合并（跟随右上角时限选择：{rangeText}，按次数排序，最多 10 条）；封禁名单由本应用
+          nft 封禁表与 fail2ban 合并显示，本应用发起的封禁统一写入 nft 封禁表并持久化（封禁时长可选 1 小时 / 24 小时 / 一周 / 一年，重启或防火墙重载后自动恢复）。
           点击「查看归属」会把该 IP 发送至 ip-api.com 等多个公开归属地服务查询并缓存 24 小时（IPv6 另参考 zxinc 省级数据），内网地址仅本地判定、不会外发。
         </p>
       </section>
@@ -2086,7 +2086,7 @@ function Network({ data }) {
           吞吐数据来自真实网卡计数（每 30 秒采样）；连接明细由 ss -tanp 读取（含本机地址与进程，进程信息需 root 权限）；
           服务状态分三路检测：本机已安装的常见 systemd 服务（未安装的不再占位显示）、Docker 容器（含自部署的 Emby 等）、
           飞牛应用中心应用进程；监听端口由 ss -lntp 采集，「对外开放」表示绑定在所有网卡。
-          封禁 / 解封优先通过 fail2ban-client 执行；未安装 fail2ban 时自动改用本应用的 nft 兜底封禁表（inet atff）。
+          封禁 / 解封通过本应用 nft 封禁表（inet atff）执行并持久化记录，应用或主机重启、防火墙重载后自动恢复剩余封禁；同时会清理 fail2ban 中的同名封禁。
           仅接受合法 IP，回环与本机网卡地址会直接拒绝，内网地址会先二次确认，失败原因原样显示。
         </p>
       </section>
@@ -3402,7 +3402,7 @@ function Settings({ data, onSave, onEnable, onDisable, onDirtyChange }) {
 }
 
 /* ---------- 页面：关于 ---------- */
-function About({ data }) {
+function About({ data, update }) {
   const version = data?.version || 'dev'
   const [showPay, setShowPay] = useState(false)
   return (
@@ -3421,6 +3421,18 @@ function About({ data }) {
             <div className="hero-sub">实用效率 · 版本 {version}</div>
           </div>
         </div>
+        {update?.hasUpdate && (
+          <div className="about-update">
+            <span className="about-update-dot" />
+            <span>发现新版本 <b>v{update.latest}</b>（当前 v{version}）</span>
+            <a
+              className="about-update-link"
+              href={update.releaseUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >前往查看</a>
+          </div>
+        )}
         <p className="about-text">
           飞牛AT力场，为飞牛 NAS 提供的硬件防护解决方案。<br />
           通过模拟 AT 力场的防护机制，在飞牛系统底层为您的 NAS 提供全方位的安全防护。
@@ -3496,6 +3508,7 @@ export default function App() {
     return window.EventSource ? 'connecting' : 'off'
   })
   const [settingsDirty, setSettingsDirty] = useState(false)
+  const [updateInfo, setUpdateInfo] = useState(null)
   // 轮询里要判断 SSE 是否在线，用 ref 避免把它写进 effect 依赖导致反复重连
   const liveRef = useRef(live)
   liveRef.current = live
@@ -3518,6 +3531,19 @@ export default function App() {
       setError('')
     } catch (e) {
       setError(e.message)
+    }
+  }, [])
+
+  // 检测是否有新版本：打开面板时查一次，只有发现新版本才显示提示，其余情况保持原样
+  useEffect(() => {
+    let alive = true
+    api.update()
+      .then((u) => {
+        if (alive && u?.hasUpdate) setUpdateInfo(u)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
     }
   }, [])
 
@@ -3642,7 +3668,14 @@ export default function App() {
         </nav>
         <button className={`nav-item nav-bottom ${page === 'about' ? 'nav-on' : ''}`} onClick={() => goPage('about')}>
           <Icon name="info" size={22} /> 关于
-          <span className="nav-ver">v{data?.version || 'dev'}</span>
+          {updateInfo ? (
+            <span
+              className="nav-update"
+              title={`发现新版本 v${updateInfo.latest}（当前 v${data?.version || updateInfo.current}）`}
+            >新版本</span>
+          ) : (
+            <span className="nav-ver">v{data?.version || 'dev'}</span>
+          )}
         </button>
       </aside>
       <main className="main">
@@ -3652,7 +3685,7 @@ export default function App() {
         {page === 'logs' && <Logs />}
         {page === 'health' && <Health data={data} history={history} range={range} onRange={onRange} />}
         {page === 'settings' && <Settings data={data} onSave={onSave} onEnable={onEnable} onDisable={onDisable} onDirtyChange={setSettingsDirty} />}
-        {page === 'about' && <About data={data} />}
+        {page === 'about' && <About data={data} update={updateInfo} />}
       </main>
     </div>
   )

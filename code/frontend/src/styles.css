@@ -84,6 +84,20 @@ body {
   white-space: nowrap;
 }
 .nav-on .nav-ver { color: rgba(var(--text-rgb), 0.66); }
+/* 侧栏「关于」行发现新版本时的提示标签（只提示，不执行更新） */
+.nav-update {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(var(--success-rgb), 0.16);
+  box-shadow: inset 0 0 0 1px rgba(var(--success-rgb), 0.42);
+  color: var(--green);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
 .nav-bottom::before {
   content: '';
   position: absolute;
@@ -794,6 +808,37 @@ body {
 .about-panel { display: flex; flex-direction: column; gap: 16px; }
 .about-head { display: flex; align-items: center; gap: 16px; }
 .about-head h3 { font-size: 22px; }
+/* 关于页新版本提示条：显示最新版本号并跳转发布页，不自动更新 */
+.about-update {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-self: flex-start;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(var(--success-rgb), 0.12);
+  border: 1px solid rgba(var(--success-rgb), 0.38);
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.about-update b { color: var(--green); font-weight: 700; }
+.about-update-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 8px rgba(var(--success-rgb), 0.8);
+  flex: none;
+}
+.about-update-link {
+  margin-left: 4px;
+  color: var(--text-accent);
+  font-weight: 600;
+  text-decoration: none;
+  transition: color 0.15s;
+}
+.about-update-link:hover { color: var(--white); text-decoration: underline; }
 .about-text { color: var(--text-dim); line-height: 1.9; }
 .about-text.highlight { color: var(--green); }
 .about-list { list-style: none; display: flex; flex-direction: column; gap: 10px; }
@@ -1705,6 +1750,8 @@ html.is-hidden .live-dot {
   .nav-item { width: 100%; height: 36px; justify-content: center; gap: 5px; padding: 0 6px; font-size: 12.5px; }
   .nav-item svg { width: 16px; height: 16px; }
   .nav-bottom { margin: 0; }
+  /* 手机 3 列网格一行放不下「新版本」标签，提示改由关于页展示 */
+  .nav-update { display: none; }
   /* 筛选栏：芯片四等分一行，第二行搜索框 + 导出 */
   .filter-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   .filter-bar .chip { padding: 6px 0; text-align: center; }
